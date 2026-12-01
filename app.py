@@ -134,7 +134,9 @@ def ativar(cad_id):
     try:
         with open(foto_path(cad_id), "rb") as f:
             jpeg = f.read()
-        facial.enroll(facial_id(cad_id), row["nome"], jpeg, inicio, fim)
+        # ValidFrom 1 dia antes: a VPS fica em UTC e o facial no horário de Brasília (3h atrás);
+        # com "agora" o acesso só valeria daqui a 3h e o facial mostraria "acesso negado"
+        facial.enroll(facial_id(cad_id), row["nome"], jpeg, inicio - timedelta(days=1), fim)
         db().execute(
             "UPDATE cadastros SET status='ativo', valido_de=?, valido_ate=?, erro=NULL, atualizado_em=? WHERE id=?",
             (inicio.isoformat(), fim.isoformat(), agora().isoformat(), cad_id),
