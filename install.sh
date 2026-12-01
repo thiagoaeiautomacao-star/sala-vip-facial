@@ -43,7 +43,7 @@ WantedBy=multi-user.target
 UNIT
 
 # NÃO sobrescreve o Caddyfile: cria um arquivo próprio e só adiciona um "import"
-[ -f /etc/caddy/Caddyfile ] && cp -n /etc/caddy/Caddyfile /etc/caddy/Caddyfile.bak-antes-salavip
+[ -f /etc/caddy/Caddyfile ] && cp --update=none /etc/caddy/Caddyfile /etc/caddy/Caddyfile.bak-antes-salavip
 cat > /etc/caddy/salavip.caddy <<CADDY
 $DOMINIO {
     reverse_proxy 127.0.0.1:$PORTA_APP
@@ -78,6 +78,8 @@ echo
 echo "============================================================"
 echo " Página de cadastro: https://$DOMINIO/cadastro"
 echo " Painel (opcional):  https://$DOMINIO/admin   (usuário: qualquer, senha acima)"
-echo " Faltam: 1) VPN do UniFi -> salavip-vpn arquivo.conf REDE/24"
-echo "         2) IP e senha do facial em $APP/.env e: systemctl restart salavip"
+if grep -q "^FACIAL_PASS=senha_do_facial" "$APP/.env"; then
+  echo " Faltam: 1) VPN até a rede da unidade (o PC precisa ver o IP do facial)"
+  echo "         2) IP e senha do facial em $APP/.env e: systemctl restart salavip"
+fi
 echo "============================================================"
