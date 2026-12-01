@@ -294,7 +294,7 @@ def admin_required(fn):
 def admin():
     rows = db().execute("SELECT * FROM cadastros ORDER BY id DESC LIMIT 300").fetchall()
     return render_template(
-        "admin.html", rows=rows, local=NOME_LOCAL, auto=AUTO_APROVAR, validade=VALIDADE_HORAS, facial_host=FACIAL_HOST
+        "admin.html", rows=rows, local=NOME_LOCAL, auto=AUTO_APROVAR, validade=VALIDADE_HORAS, facial_host=FACIAL_HOST, tem_logo=bool(logo_arquivo())
     )
 
 
@@ -340,7 +340,7 @@ def admin_testar():
 @app.get("/admin/qrcode")
 @admin_required
 def admin_qrcode():
-    return render_template("qrcode.html", url=PUBLIC_URL + "/cadastro", local=NOME_LOCAL)
+    return render_template("qrcode.html", url=PUBLIC_URL + "/cadastro", local=NOME_LOCAL, tem_logo=bool(logo_arquivo()))
 
 
 @app.get("/admin/qrcode.png")

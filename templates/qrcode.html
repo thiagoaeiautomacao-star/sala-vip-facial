@@ -10,9 +10,11 @@
   img { width:340px; max-width:90vw; margin:24px auto; display:block; }
   small { color:#666; }
   @media print { button { display:none; } }
+  .logo { display:block; max-width:260px; max-height:100px; margin:0 auto 10px; }
 </style>
 </head>
 <body>
+  {% if tem_logo %}<img class="logo" src="/logo" alt="RS Mobilidade">{% endif %}
   <h1>{{ local }}</h1>
   <p>Aponte a câmera do celular para se cadastrar</p>
   <img src="/admin/qrcode.png" alt="QR code">
