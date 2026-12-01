@@ -18,26 +18,23 @@ Pessoa olha para o facial → porta abre (vitalício)
 - **Painel `/admin`** (opcional, com senha): só para manutenção — ver cadastros, revogar alguém, abrir a porta, imprimir o QR code, testar o facial.
 - **IDs**: os cadastros da sala VIP entram no facial a partir do ID 90001, para não misturar com quem já está cadastrado.
 
-## Onde o servidor roda
+## Instalação (VPS Ubuntu + UniFi)
 
-O facial fica na rede local da unidade, então o servidor precisa **enxergar o IP do facial**:
+O facial fica na rede da unidade (192.168.6.x); a VPS alcança ele por uma **VPN WireGuard do UniFi**, sem expor o facial na internet.
 
-1. **Recomendado:** um mini PC / Raspberry Pi / o PC da recepção na rede da Unidade 2 RP rodando este servidor, e um **Cloudflare Tunnel** (grátis) publicando só a página de cadastro num endereço https (ex.: `salavip.seudominio.com.br`). O celular da pessoa pode estar no 4G.
-2. Servidor na nuvem + VPN até a unidade (mais trabalhoso).
+1. **Na VPS** (terminal do hPanel, como root):
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/thiagoaeiautomacao-star/sala-vip-facial/main/install.sh | bash
+   ```
+   Instala tudo, cria https grátis em `https://IP-COM-TRACOS.sslip.io` e mostra a senha do `/admin`.
+2. **No UniFi:** Settings → VPN → VPN Server → WireGuard → Add Client → baixe o `.conf`. Copie para a VPS e rode:
+   ```bash
+   salavip-vpn /root/vps-salavip.conf 192.168.6.0/24
+   ```
+3. **Facial:** `nano /opt/salavip/.env` → `FACIAL_HOST=192.168.6.157` e `FACIAL_PASS=...`, depois `systemctl restart salavip`.
+4. Teste em `/admin/testar-facial`, imprima `/admin/qrcode` e cole na porta.
 
-> A câmera do celular (selfie) só abre em página **https**, por isso o túnel/domínio.
-
-## Instalação
-
-```bash
-pip install -r requirements.txt
-cp .env.example .env       # e preencha IP/senha do facial, ADMIN_PASS, PUBLIC_URL
-python app.py              # sobe em http://0.0.0.0:8080
-```
-
-1. Abra `http://IP-DO-SERVIDOR:8080/admin/testar-facial` → deve mostrar o modelo e número de série do facial.
-2. Abra `/admin/qrcode`, imprima e cole na porta.
-3. Faça um cadastro de teste pelo celular e aprove em `/admin`.
+Rodar o comando do passo 1 de novo atualiza o sistema sem perder cadastros.
 
 ### No facial (interface web dele)
 - Não tem senha de fábrica: no primeiro acesso (pela tela do aparelho ou pelo navegador no IP dele) ele pede para criar a senha do usuário `admin`. IP de fábrica dos controladores Intelbras: `192.168.1.201`.
