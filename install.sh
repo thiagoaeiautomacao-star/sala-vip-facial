@@ -7,7 +7,9 @@ set -euo pipefail
 [ "$(id -u)" = 0 ] || { echo "Rode como root"; exit 1; }
 APP=/opt/salavip
 IP=$(curl -4 -s https://api.ipify.org || hostname -I | awk '{print $1}')
-DOMINIO=${DOMINIO:-$(echo "$IP" | tr . -).sslip.io}
+DOMINIO=${DOMINIO:-vip.$(echo "$IP" | tr . -).sslip.io}
+PORTA_APP=${PORTA_APP:-8095}
+if ss -ltn | grep -q ":$PORTA_APP "; then [ "$(systemctl is-active salavip)" = active ] || { echo "Porta $PORTA_APP ocupada por outro programa. Rode com PORTA_APP=outra"; exit 1; }; fi
 
 echo ">> Instalando pacotes"
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a
@@ -22,9 +24,10 @@ $APP/venv/bin/pip install -q -r $APP/requirements.txt
 if [ ! -f $APP/.env ]; then
   ADMIN=$(openssl rand -hex 8)
   cp $APP/.env.example $APP/.env
-  sed -i "s#^PUBLIC_URL=.*#PUBLIC_URL=https://$DOMINIO#; s#^ADMIN_PASS=.*#ADMIN_PASS=$ADMIN#; s#^PORT=.*#PORT=8080#" $APP/.env
+  sed -i "s#^PUBLIC_URL=.*#PUBLIC_URL=https://$DOMINIO#; s#^ADMIN_PASS=.*#ADMIN_PASS=$ADMIN#; s#^PORT=.*#PORT=$PORTA_APP#" $APP/.env
   echo ">> Senha do painel /admin: $ADMIN   (guarde; está em $APP/.env)"
 fi
+sed -i "s#^PUBLIC_URL=.*#PUBLIC_URL=https://$DOMINIO#; s#^PORT=.*#PORT=$PORTA_APP#" $APP/.env
 chmod 600 $APP/.env
 
 cat > /etc/systemd/system/salavip.service <<UNIT
@@ -33,7 +36,7 @@ Description=Sala VIP - cadastro facial
 After=network-online.target
 [Service]
 WorkingDirectory=$APP
-ExecStart=$APP/venv/bin/waitress-serve --listen=127.0.0.1:8080 --threads=8 app:app
+ExecStart=$APP/venv/bin/waitress-serve --listen=127.0.0.1:$PORTA_APP --threads=8 app:app
 Restart=always
 [Install]
 WantedBy=multi-user.target
@@ -43,7 +46,7 @@ UNIT
 [ -f /etc/caddy/Caddyfile ] && cp -n /etc/caddy/Caddyfile /etc/caddy/Caddyfile.bak-antes-salavip
 cat > /etc/caddy/salavip.caddy <<CADDY
 $DOMINIO {
-    reverse_proxy 127.0.0.1:8080
+    reverse_proxy 127.0.0.1:$PORTA_APP
 }
 CADDY
 grep -q 'import salavip.caddy' /etc/caddy/Caddyfile 2>/dev/null || echo 'import salavip.caddy' >> /etc/caddy/Caddyfile
