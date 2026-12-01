@@ -108,6 +108,24 @@ class IntelbrasFacial:
             f"/cgi-bin/accessControl.cgi?action=openDoor&channel={self.door_channel}&Type=Remote",
         )
 
+    def access_records(self, start_epoch, end_epoch, count=300):
+        """Registros de acesso do facial (quem passou, liberado/negado), em ordem do aparelho.
+        Cada item: dict com RecNo, CreateTime (epoch), UserID, CardName, Status (1 = liberado),
+        Method (15 = face), Type (Entry/Exit), ErrorCode..."""
+        r = self._req(
+            "GET",
+            "/cgi-bin/recordFinder.cgi?action=find&name=AccessControlCardRec"
+            f"&StartTime={int(start_epoch)}&EndTime={int(end_epoch)}&count={int(count)}",
+        )
+        regs = {}
+        for line in r.text.splitlines():
+            if not line.startswith("records[") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            idx, campo = k[len("records["):].split("].", 1)
+            regs.setdefault(int(idx), {})[campo] = v.strip()
+        return [regs[i] for i in sorted(regs)]
+
     def enroll(self, user_id, name, jpeg_bytes, valid_from, valid_to):
         """Cadastro completo: usuário + face."""
         self.upsert_user(user_id, name, valid_from, valid_to)

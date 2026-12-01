@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="30">
+<title>Entradas {{ local }}</title>
+<style>
+  body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:#f5f5f7; color:#1d1d1f; }
+  header { background:#111; color:#fff; padding:14px 16px; display:flex; flex-wrap:wrap; gap:10px; align-items:center; justify-content:space-between; }
+  header h1 { font-size:1.15rem; margin:0; display:flex; align-items:center; gap:10px; }
+  header h1 img { max-height:36px; max-width:160px; }
+  header .acts { display:flex; gap:8px; flex-wrap:wrap; }
+  header a, header button { background:#d4af37; color:#111; border:0; padding:8px 12px; border-radius:8px; text-decoration:none; font-weight:600; font-size:.9rem; cursor:pointer; }
+  .info { padding:10px 16px; font-size:.85rem; color:#555; }
+  .lista { padding:0 16px 32px; display:grid; gap:8px; }
+  .item { background:#fff; border-radius:12px; padding:10px 12px; display:flex; gap:12px; align-items:center; box-shadow:0 1px 3px #0001; }
+  .item img { width:48px; height:64px; object-fit:cover; border-radius:8px; background:#ddd; flex:none; }
+  .sem { width:48px; height:64px; border-radius:8px; background:#e5e5ea; flex:none; }
+  .dados { flex:1; min-width:0; }
+  .dados b { display:block; }
+  .dados small { color:#666; }
+  .st { font-size:.75rem; padding:2px 8px; border-radius:20px; white-space:nowrap; }
+  .ok { background:#d1f2dc; } .no { background:#f8d7da; }
+</style>
+</head>
+<body>
+<header>
+  <h1>{% if tem_logo %}<img src="/logo" alt="RS Mobilidade">{% endif %}Entradas · {{ local }}</h1>
+  <div class="acts">
+    <a href="/admin">Cadastros</a>
+    <a href="/admin/entradas.csv">Baixar planilha</a>
+    {% if telegram_ok %}<form method="post" action="/admin/telegram-teste"><button>Testar Telegram</button></form>{% endif %}
+  </div>
+</header>
+<div class="info">
+  Últimas 500 passagens pelo facial (a planilha tem todas) · Telegram: {{ 'ligado' if telegram_ok else 'não configurado' }} · atualiza a cada 30 s
+</div>
+<div class="lista">
+  {% for r in rows %}
+  <div class="item">
+    {% if r.cad_id %}<img src="/admin/foto/{{ r.cad_id }}" alt="" loading="lazy">{% else %}<div class="sem"></div>{% endif %}
+    <div class="dados">
+      <b>{{ r.nome or ('ID ' ~ r.user_id if r.user_id else 'Rosto não reconhecido') }}</b>
+      <small>{{ r.quando[8:10] }}/{{ r.quando[5:7] }}/{{ r.quando[0:4] }} {{ r.quando[11:16] }} · {{ r.metodo }}{% if r.user_id %} · ID {{ r.user_id }}{% endif %}</small>
+    </div>
+    <span class="st {{ 'ok' if r.liberado else 'no' }}">{{ 'entrou' if r.liberado else 'negado' }}</span>
+  </div>
+  {% else %}
+  <p>Nenhuma entrada registrada ainda. O servidor busca no facial a cada 20 segundos.</p>
+  {% endfor %}
+</div>
+</body>
+</html>

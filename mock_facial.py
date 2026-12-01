@@ -21,7 +21,7 @@ def md5(s):
 
 @app.before_request
 def digest():
-    if request.path == "/_estado":
+    if request.path in ("/_estado", "/_entrar"):
         return None
     h = request.headers.get("Authorization", "")
     if h.startswith("Digest "):
@@ -73,6 +73,31 @@ def remove():
 def open_door():
     log.append(("open", request.args.get("channel")))
     return "OK"
+
+
+entradas = []
+
+
+@app.get("/_entrar")
+def entrar():
+    """Simula alguém passando no facial: /_entrar?uid=90001  (sem uid = rosto desconhecido)."""
+    import time
+    uid = request.args.get("uid", "")
+    u = usuarios.get(uid)
+    entradas.append({"RecNo": len(entradas) + 1, "CreateTime": int(time.time()), "UserID": uid,
+                     "CardName": u["UserName"] if u else "", "Status": 1 if u else 0,
+                     "Method": 15, "Type": "Entry", "ErrorCode": 0 if u else 16})
+    return entradas[-1]
+
+
+@app.get("/cgi-bin/recordFinder.cgi")
+def records():
+    ini, fim = int(request.args["StartTime"]), int(request.args["EndTime"])
+    sel = [e for e in entradas if ini <= e["CreateTime"] <= fim][: int(request.args.get("count", 100))]
+    out = [f"found={len(sel)}"]
+    for i, e in enumerate(sel):
+        out += [f"records[{i}].{k}={v}" for k, v in e.items()]
+    return "\n".join(out) + "\n"
 
 
 @app.get("/_estado")

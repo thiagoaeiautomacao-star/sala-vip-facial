@@ -64,3 +64,11 @@ FACIAL_HOST=localhost:8081 FACIAL_PASS=admin123 python app.py
 
 ## LGPD
 A foto é dado biométrico (sensível). A página pede consentimento explícito, a foto fica só no servidor da unidade e no facial, e o botão **Revogar** apaga do aparelho. Defina por quanto tempo guardar as fotos em `fotos/`.
+
+## Registro de entradas e aviso no Telegram
+
+- O servidor busca no facial, a cada 20 s, quem passou (liberado ou negado) e guarda no banco: veja em `/admin/entradas` ou baixe a planilha em `/admin/entradas.csv`.
+- Para receber cada entrada (com nome, celular, hora e a selfie do cadastro) e cada cadastro novo no Telegram:
+  1. No Telegram, fale com **@BotFather** → `/newbot` → copie o token.
+  2. Na VPS: `/opt/salavip/venv/bin/python /opt/salavip/telegram_setup.py`, cole o token e mande uma mensagem ao bot (ou `/start@seu_bot` num grupo com o bot).
+- `TELEGRAM_NEGADOS=1` no `.env` avisa também tentativas negadas.

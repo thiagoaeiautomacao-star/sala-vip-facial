@@ -4,6 +4,7 @@ Fluxo: QR code na porta -> /cadastro (celular, tira selfie) -> servidor grava ->
 (aprovação automática ou manual em /admin) -> envia usuário + face ao facial ->
 a pessoa olha para o facial e a porta abre.
 """
+import csv
 import io
 import os
 import sqlite3
@@ -11,6 +12,9 @@ import threading
 import time
 from datetime import datetime, timedelta
 from functools import wraps
+from zoneinfo import ZoneInfo
+
+import requests
 
 import qrcode
 from flask import Flask, Response, g, jsonify, redirect, render_template, request, url_for
@@ -46,6 +50,11 @@ VALIDADE_HORAS = int(env("VALIDADE_HORAS", "0"))  # 0 = vitalício (padrão)
 NOME_LOCAL = env("NOME_LOCAL", "Sala VIP")
 DB_PATH = env("DB_PATH", os.path.join(os.path.dirname(os.path.abspath(__file__)), "salavip.db"))
 FOTOS_DIR = env("FOTOS_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "fotos"))
+TELEGRAM_TOKEN = env("TELEGRAM_TOKEN", "")
+TELEGRAM_CHAT_ID = env("TELEGRAM_CHAT_ID", "")
+TELEGRAM_CADASTROS = env("TELEGRAM_CADASTROS", "1") == "1"  # avisa cada cadastro novo (com a selfie)
+TELEGRAM_NEGADOS = env("TELEGRAM_NEGADOS", "0") == "1"  # avisa também tentativas negadas
+FUSO = ZoneInfo(env("FUSO", "America/Sao_Paulo"))
 ID_BASE = int(env("ID_BASE", "90000"))  # IDs no facial: 90001, 90002... (não colide com outros cadastros)
 
 os.makedirs(FOTOS_DIR, exist_ok=True)
@@ -68,6 +77,19 @@ CREATE TABLE IF NOT EXISTS cadastros (
   criado_em TEXT NOT NULL,
   atualizado_em TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS entradas (
+  rec_no INTEGER PRIMARY KEY,       -- número do registro no facial
+  epoch INTEGER NOT NULL,           -- CreateTime do facial
+  quando TEXT NOT NULL,             -- data/hora local (America/Sao_Paulo)
+  user_id TEXT,
+  nome TEXT,
+  cad_id INTEGER,                   -- cadastro da Sala VIP (se for um ID 90001+)
+  liberado INTEGER NOT NULL,        -- 1 = entrou, 0 = negado
+  metodo TEXT,
+  bruto TEXT
+);
+CREATE INDEX IF NOT EXISTS entradas_epoch ON entradas(epoch);
+CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
 """
 
 
@@ -188,6 +210,100 @@ def manutencao():
         time.sleep(60)
 
 
+# ---------------- Telegram ----------------
+def telegram(texto, foto=None):
+    """Manda mensagem (e foto opcional) para o grupo/conversa do Telegram. Nunca levanta erro."""
+    if not (TELEGRAM_TOKEN and TELEGRAM_CHAT_ID):
+        return False
+    base = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}"
+    try:
+        if foto:
+            r = requests.post(f"{base}/sendPhoto", data={"chat_id": TELEGRAM_CHAT_ID, "caption": texto},
+                              files={"photo": ("foto.jpg", foto, "image/jpeg")}, timeout=20)
+        else:
+            r = requests.post(f"{base}/sendMessage", data={"chat_id": TELEGRAM_CHAT_ID, "text": texto}, timeout=20)
+        if not r.ok:
+            app.logger.warning("telegram: %s %s", r.status_code, r.text[:200])
+        return r.ok
+    except requests.RequestException as e:
+        app.logger.warning("telegram: %s", e)
+        return False
+
+
+def ler_foto(cad_id):
+    try:
+        with open(foto_path(cad_id), "rb") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+# ---------------- registro de entradas (backup de quem entrou) ----------------
+METODOS = {"15": "rosto", "1": "cartão", "0": "senha", "4": "digital", "21": "QR code"}
+
+
+def coletar_entradas():
+    """Busca no facial os registros novos de acesso, grava no banco e avisa no Telegram.
+    Na primeira vez só grava (não manda o histórico antigo para o Telegram)."""
+    con = sqlite3.connect(DB_PATH)
+    con.row_factory = sqlite3.Row
+    try:
+        ultimo = con.execute("SELECT MAX(epoch) FROM entradas").fetchone()[0]
+        primeira_vez = con.execute("SELECT 1 FROM meta WHERE k='coletor_ok'").fetchone() is None
+        inicio = (ultimo or int(time.time()) - 86400) - 4 * 3600  # folga p/ diferença de fuso do aparelho
+        fim = int(time.time()) + 86400
+        novos = []
+        for r in facial.access_records(inicio, fim):
+            try:
+                rec_no = int(r.get("RecNo", ""))
+                epoch = int(float(r.get("CreateTime", "0")))
+            except ValueError:
+                continue
+            if con.execute("SELECT 1 FROM entradas WHERE rec_no=?", (rec_no,)).fetchone():
+                continue
+            uid = r.get("UserID", "") or ""
+            cad_id = int(uid) - ID_BASE if uid.isdigit() and int(uid) > ID_BASE else None
+            nome = r.get("CardName", "") or ""
+            if cad_id:
+                c = con.execute("SELECT nome FROM cadastros WHERE id=?", (cad_id,)).fetchone()
+                nome = c["nome"] if c else nome
+            quando = datetime.fromtimestamp(epoch, FUSO).strftime("%Y-%m-%d %H:%M:%S")
+            liberado = 1 if r.get("Status") == "1" else 0
+            con.execute(
+                "INSERT INTO entradas (rec_no, epoch, quando, user_id, nome, cad_id, liberado, metodo, bruto) "
+                "VALUES (?,?,?,?,?,?,?,?,?)",
+                (rec_no, epoch, quando, uid, nome, cad_id, liberado, METODOS.get(r.get("Method", ""), r.get("Method", "")),
+                 repr(r)[:1000]),
+            )
+            novos.append((quando, uid, nome, cad_id, liberado))
+        con.execute("INSERT OR IGNORE INTO meta (k, v) VALUES ('coletor_ok', ?)", (agora().isoformat(),))
+        con.commit()
+        if primeira_vez:
+            return
+        for quando, uid, nome, cad_id, liberado in novos:
+            hora = quando[8:10] + "/" + quando[5:7] + " " + quando[11:16]
+            if liberado:
+                tel = ""
+                if cad_id:
+                    c = con.execute("SELECT telefone FROM cadastros WHERE id=?", (cad_id,)).fetchone()
+                    tel = f"\n📱 {c['telefone']}" if c and c["telefone"] else ""
+                telegram(f"✅ Entrou na {NOME_LOCAL}\n👤 {nome or 'ID ' + uid}{tel}\n🕒 {hora}",
+                         ler_foto(cad_id) if cad_id else None)
+            elif TELEGRAM_NEGADOS:
+                telegram(f"⛔ Acesso negado na {NOME_LOCAL}\n👤 {nome or 'rosto não reconhecido'}\n🕒 {hora}")
+    finally:
+        con.close()
+
+
+def coletor():
+    while True:
+        try:
+            coletar_entradas()
+        except Exception as e:  # facial fora do ar etc.: tenta de novo depois
+            app.logger.warning("coletor de entradas: %s", e)
+        time.sleep(20)
+
+
 def substituir_anteriores(cad_id, telefone, documento):
     """Se a mesma pessoa (mesmo celular ou CPF) se cadastrar de novo, a foto nova
     substitui a antiga no facial em vez de ocupar outra vaga."""
@@ -265,6 +381,13 @@ def api_cadastro():
     if AUTO_APROVAR:
         substituir_anteriores(cad_id, telefone, documento)
         if ativar(cad_id):
+            if TELEGRAM_CADASTROS:
+                threading.Thread(
+                    target=telegram,
+                    args=(f"🆕 Novo cadastro na {NOME_LOCAL}\n👤 {nome}\n📱 {telefone or '-'}"
+                          + (f"\n🪪 {documento}" if documento else ""), jpeg),
+                    daemon=True,
+                ).start()
             return jsonify(ok=True, id=cad_id, status="ativo", msg="Pronto! Olhe para o leitor facial da porta para entrar.")
         return jsonify(ok=True, id=cad_id, status="erro",
                        msg="Cadastro recebido! Estamos enviando para o leitor, aguarde um instante nesta tela.")
@@ -343,6 +466,37 @@ def admin_qrcode():
     return render_template("qrcode.html", url=PUBLIC_URL + "/cadastro", local=NOME_LOCAL, tem_logo=bool(logo_arquivo()))
 
 
+@app.get("/admin/entradas")
+@admin_required
+def admin_entradas():
+    rows = db().execute("SELECT * FROM entradas ORDER BY epoch DESC, rec_no DESC LIMIT 500").fetchall()
+    return render_template("entradas.html", rows=rows, local=NOME_LOCAL, tem_logo=bool(logo_arquivo()),
+                           telegram_ok=bool(TELEGRAM_TOKEN and TELEGRAM_CHAT_ID))
+
+
+@app.get("/admin/entradas.csv")
+@admin_required
+def admin_entradas_csv():
+    buf = io.StringIO()
+    w = csv.writer(buf, delimiter=";")
+    w.writerow(["data_hora", "nome", "id_facial", "celular", "resultado", "metodo"])
+    for r in db().execute(
+        "SELECT e.*, c.telefone FROM entradas e LEFT JOIN cadastros c ON c.id=e.cad_id ORDER BY e.epoch DESC"
+    ):
+        w.writerow([r["quando"], r["nome"], r["user_id"], r["telefone"] or "",
+                    "liberado" if r["liberado"] else "negado", r["metodo"]])
+    return Response("\ufeff" + buf.getvalue(), mimetype="text/csv",
+                    headers={"Content-Disposition": "attachment; filename=entradas-sala-vip.csv"})
+
+
+@app.post("/admin/telegram-teste")
+@admin_required
+def admin_telegram_teste():
+    ok = telegram(f"🔔 Teste da {NOME_LOCAL}: o Telegram está funcionando.")
+    return Response("Mensagem de teste enviada." if ok else "Falhou: confira TELEGRAM_TOKEN e TELEGRAM_CHAT_ID no .env.",
+                    200 if ok else 502)
+
+
 @app.get("/admin/qrcode.png")
 @admin_required
 def admin_qrcode_png():
@@ -353,6 +507,7 @@ def admin_qrcode_png():
 
 
 threading.Thread(target=manutencao, daemon=True).start()
+threading.Thread(target=coletor, daemon=True).start()
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(env("PORT", "8080")))
