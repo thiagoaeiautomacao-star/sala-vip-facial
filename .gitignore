@@ -3,3 +3,4 @@
 fotos/
 venv/
 __pycache__/
+static/logo.*

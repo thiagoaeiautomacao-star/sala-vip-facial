@@ -206,9 +206,30 @@ def home():
     return redirect(url_for("cadastro"))
 
 
+LOGO_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+
+
+def logo_arquivo():
+    for ext in ("svg", "png", "jpg", "jpeg", "webp"):
+        p = os.path.join(LOGO_DIR, "logo." + ext)
+        if os.path.exists(p):
+            return p
+    return None
+
+
+@app.get("/logo")
+def logo():
+    p = logo_arquivo()
+    if not p:
+        return Response(status=404)
+    tipos = {"svg": "image/svg+xml", "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp"}
+    with open(p, "rb") as f:
+        return Response(f.read(), mimetype=tipos[p.rsplit(".", 1)[1]], headers={"Cache-Control": "max-age=3600"})
+
+
 @app.get("/cadastro")
 def cadastro():
-    return render_template("cadastro.html", local=NOME_LOCAL)
+    return render_template("cadastro.html", local=NOME_LOCAL, tem_logo=bool(logo_arquivo()))
 
 
 @app.post("/api/cadastro")

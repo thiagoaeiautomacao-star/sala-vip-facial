@@ -9,6 +9,7 @@
   * { box-sizing:border-box; }
   body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--txt); }
   main { max-width:440px; margin:0 auto; padding:24px 16px 48px; }
+  .logo { display:block; max-width:220px; max-height:80px; margin:4px 0 14px; }
   h1 { font-size:1.5rem; margin:8px 0 4px; color:var(--gold); }
   p.sub { color:var(--mut); margin:0 0 20px; }
   label { display:block; margin:14px 0 6px; font-size:.95rem; }
@@ -29,6 +30,7 @@
 </head>
 <body>
 <main>
+  {% if tem_logo %}<img class="logo" src="/logo" alt="RS Mobilidade">{% endif %}
   <h1>{{ local }}</h1>
   <p class="sub">Faça seu cadastro para entrar com reconhecimento facial.</p>
 
@@ -51,7 +53,7 @@
 
     <label class="chk">
       <input type="checkbox" name="consentimento" value="1" required>
-      <span>Autorizo o uso da minha foto exclusivamente para liberar meu acesso à {{ local }}, conforme a LGPD. Posso pedir a exclusão a qualquer momento na recepção.</span>
+      <span>Autorizo o uso da minha foto exclusivamente para liberar meu acesso à {{ local }}, conforme a LGPD. Posso pedir a exclusão a qualquer momento.</span>
     </label>
 
     <button class="btn btn-pri" id="enviar" type="submit">Enviar cadastro</button>
