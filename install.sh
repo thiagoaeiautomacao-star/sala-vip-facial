@@ -43,7 +43,7 @@ WantedBy=multi-user.target
 UNIT
 
 # NÃO sobrescreve o Caddyfile: cria um arquivo próprio e só adiciona um "import"
-[ -f /etc/caddy/Caddyfile ] && cp --update=none /etc/caddy/Caddyfile /etc/caddy/Caddyfile.bak-antes-salavip
+[ -f /etc/caddy/Caddyfile ] && [ ! -e /etc/caddy/Caddyfile.bak-antes-salavip ] && cp /etc/caddy/Caddyfile /etc/caddy/Caddyfile.bak-antes-salavip
 cat > /etc/caddy/salavip.caddy <<CADDY
 $DOMINIO {
     reverse_proxy 127.0.0.1:$PORTA_APP
