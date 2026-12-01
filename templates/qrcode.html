@@ -2,24 +2,56 @@
 <html lang="pt-BR">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>QR code {{ local }}</title>
 <style>
-  body { font-family:system-ui,sans-serif; text-align:center; padding:40px 16px; color:#111; background:#fff; }
-  h1 { font-size:2.4rem; margin:0 0 8px; }
-  p { font-size:1.3rem; margin:6px 0; }
-  img { width:340px; max-width:90vw; margin:24px auto; display:block; }
-  small { color:#666; }
-  @media print { button { display:none; } }
-  .logo { display:block; max-width:260px; max-height:100px; margin:0 auto 10px; }
+  @page { size:A4 portrait; margin:0; }
+  * { box-sizing:border-box; -webkit-print-color-adjust:exact; print-color-adjust:exact; }
+  html, body { margin:0; background:#e9e9ee; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; color:#111; }
+  .folha { width:210mm; height:297mm; margin:16px auto; background:#fff; display:flex; flex-direction:column; overflow:hidden; box-shadow:0 2px 12px #0002; }
+  .topo { background:#0f0f12; color:#fff; text-align:center; padding:12mm 12mm 9mm; border-bottom:3mm solid #d4af37; }
+  .topo .logo { display:block; max-width:80mm; max-height:28mm; margin:0 auto 6mm; }
+  .topo h1 { margin:0; font-size:34pt; letter-spacing:.5pt; color:#d4af37; }
+  .topo p { margin:2mm 0 0; font-size:15pt; color:#ddd; }
+  .meio { flex:1; display:flex; flex-direction:column; align-items:center; padding:8mm 14mm 0; }
+  .chamada { font-size:19pt; font-weight:700; margin:0 0 4mm; text-align:center; }
+  .qr { width:88mm; height:88mm; border:2.5mm solid #d4af37; border-radius:5mm; padding:2mm; background:#fff; }
+  .qr img { width:100%; height:100%; display:block; }
+  ol { list-style:none; counter-reset:p; padding:0; margin:8mm 0 0; width:100%; display:grid; gap:3.2mm; }
+  li { counter-increment:p; display:flex; align-items:center; gap:5mm; font-size:14pt; line-height:1.25; }
+  li::before { content:counter(p); flex:none; width:11mm; height:11mm; border-radius:50%; background:#0f0f12; color:#d4af37; font-weight:800; font-size:15pt; display:flex; align-items:center; justify-content:center; }
+  li small { display:block; color:#666; font-size:10.5pt; }
+  .rodape { background:#0f0f12; color:#fff; text-align:center; padding:6mm 10mm; font-size:12pt; }
+  .rodape b { color:#d4af37; }
+  .rodape small { display:block; color:#999; font-size:8.5pt; margin-top:2mm; }
+  .acoes { text-align:center; margin:12px 0 28px; }
+  .acoes button { background:#d4af37; border:0; border-radius:10px; padding:12px 22px; font-size:1rem; font-weight:700; cursor:pointer; }
+  @media print { html, body { background:#fff; } .folha { margin:0; box-shadow:none; } .acoes { display:none; } }
 </style>
 </head>
 <body>
-  {% if tem_logo %}<img class="logo" src="/logo" alt="RS Mobilidade">{% endif %}
-  <h1>{{ local }}</h1>
-  <p>Aponte a câmera do celular para se cadastrar</p>
-  <img src="/admin/qrcode.png" alt="QR code">
-  <p>Depois é só olhar para o leitor facial 🙂</p>
-  <small>{{ url }}</small><br><br>
-  <button onclick="print()">Imprimir</button>
+<div class="folha">
+  <div class="topo">
+    {% if tem_logo %}<img class="logo" src="/logo" alt="RS Mobilidade">{% endif %}
+    <h1>Sala VIP</h1>
+    <p>{{ local }}</p>
+  </div>
+  <div class="meio">
+    <p class="chamada">Cadastre-se e entre com o seu rosto</p>
+    <div class="qr"><img src="/admin/qrcode.png" alt="QR code"></div>
+    <ol>
+      <li><span>Aponte a câmera do celular para o QR code<small>e toque no link que aparecer</small></span></li>
+      <li><span>Preencha seu nome e celular</span></li>
+      <li><span>Tire uma selfie<small>de frente, em lugar iluminado, sem boné nem óculos escuros</small></span></li>
+      <li><span>Marque a autorização e toque em <b>Enviar cadastro</b></span></li>
+      <li><span>Quando aparecer <b>“Pronto!”</b>, olhe para o leitor facial da porta</span></li>
+    </ol>
+  </div>
+  <div class="rodape">
+    Cadastro feito <b>uma única vez</b>: depois é só olhar para o leitor e entrar.
+    <small>{{ url }} · Sua foto é usada apenas para liberar o acesso (LGPD).</small>
+  </div>
+</div>
+<div class="acoes"><button onclick="print()">🖨️ Imprimir (A4)</button></div>
 </body>
 </html>
