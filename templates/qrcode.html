@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>QR code {{ local }}</title>
+<style>
+  body { font-family:system-ui,sans-serif; text-align:center; padding:40px 16px; color:#111; background:#fff; }
+  h1 { font-size:2.4rem; margin:0 0 8px; }
+  p { font-size:1.3rem; margin:6px 0; }
+  img { width:340px; max-width:90vw; margin:24px auto; display:block; }
+  small { color:#666; }
+  @media print { button { display:none; } }
+</style>
+</head>
+<body>
+  <h1>{{ local }}</h1>
+  <p>Aponte a câmera do celular para se cadastrar</p>
+  <img src="/admin/qrcode.png" alt="QR code">
+  <p>Depois é só olhar para o leitor facial 🙂</p>
+  <small>{{ url }}</small><br><br>
+  <button onclick="print()">Imprimir</button>
+</body>
+</html>

@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cadastro {{ local }}</title>
+<style>
+  :root { --bg:#0f0f12; --card:#1a1a20; --txt:#f2f2f2; --mut:#a0a0aa; --gold:#d4af37; --err:#ff6b6b; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--txt); }
+  main { max-width:440px; margin:0 auto; padding:24px 16px 48px; }
+  h1 { font-size:1.5rem; margin:8px 0 4px; color:var(--gold); }
+  p.sub { color:var(--mut); margin:0 0 20px; }
+  label { display:block; margin:14px 0 6px; font-size:.95rem; }
+  input[type=text], input[type=tel] { width:100%; padding:12px; border-radius:10px; border:1px solid #333; background:var(--card); color:var(--txt); font-size:1rem; }
+  .foto { margin-top:16px; background:var(--card); border:1px dashed #444; border-radius:14px; padding:16px; text-align:center; }
+  .foto img { max-width:100%; border-radius:10px; display:none; margin-bottom:10px; }
+  .btn { display:block; width:100%; padding:14px; border:0; border-radius:12px; font-size:1.05rem; font-weight:600; cursor:pointer; }
+  .btn-sec { background:#2a2a33; color:var(--txt); }
+  .btn-pri { background:var(--gold); color:#111; margin-top:22px; }
+  .btn:disabled { opacity:.5; }
+  .chk { display:flex; gap:10px; align-items:flex-start; margin-top:18px; font-size:.88rem; color:var(--mut); }
+  .chk input { margin-top:3px; width:20px; height:20px; }
+  .msg { margin-top:18px; padding:14px; border-radius:12px; display:none; }
+  .msg.ok { background:#16351f; display:block; }
+  .msg.err { background:#3a1717; color:var(--err); display:block; }
+  .dica { font-size:.85rem; color:var(--mut); margin-top:8px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>{{ local }}</h1>
+  <p class="sub">Faça seu cadastro para entrar com reconhecimento facial.</p>
+
+  <form id="f">
+    <label for="nome">Nome completo</label>
+    <input id="nome" name="nome" type="text" autocomplete="name" required minlength="3">
+
+    <label for="telefone">Celular (WhatsApp)</label>
+    <input id="telefone" name="telefone" type="tel" autocomplete="tel" placeholder="(16) 99999-9999">
+
+    <label for="documento">CPF (opcional)</label>
+    <input id="documento" name="documento" type="text" inputmode="numeric">
+
+    <div class="foto">
+      <img id="preview" alt="Sua foto">
+      <input id="foto" name="foto" type="file" accept="image/*" capture="user" hidden>
+      <button type="button" class="btn btn-sec" onclick="document.getElementById('foto').click()">📷 Tirar selfie</button>
+      <div class="dica">Rosto de frente, sem boné nem óculos escuros, em lugar iluminado.</div>
+    </div>
+
+    <label class="chk">
+      <input type="checkbox" name="consentimento" value="1" required>
+      <span>Autorizo o uso da minha foto exclusivamente para liberar meu acesso à {{ local }}, conforme a LGPD. Posso pedir a exclusão a qualquer momento na recepção.</span>
+    </label>
+
+    <button class="btn btn-pri" id="enviar" type="submit">Enviar cadastro</button>
+    <div id="msg" class="msg"></div>
+  </form>
+</main>
+<script>
+function esperarLiberacao(id, msg) {
+  const t = setInterval(async () => {
+    try {
+      const j = await (await fetch('/api/cadastro/' + id + '/status')).json();
+      if (j.status === 'ativo') { clearInterval(t); msg.textContent = 'Pronto! Olhe para o leitor facial da porta para entrar.'; }
+    } catch (_) {}
+  }, 5000);
+}
+const foto = document.getElementById('foto'), prev = document.getElementById('preview');
+foto.addEventListener('change', () => {
+  if (foto.files[0]) { prev.src = URL.createObjectURL(foto.files[0]); prev.style.display = 'block'; }
+});
+document.getElementById('f').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const msg = document.getElementById('msg'), btn = document.getElementById('enviar');
+  msg.className = 'msg';
+  if (!foto.files[0]) { msg.textContent = 'Tire uma selfie antes de enviar.'; msg.className = 'msg err'; return; }
+  btn.disabled = true; btn.textContent = 'Enviando...';
+  try {
+    const r = await fetch('/api/cadastro', { method: 'POST', body: new FormData(e.target) });
+    const j = await r.json();
+    if (j.ok) {
+      msg.textContent = j.msg; msg.className = 'msg ok';
+      e.target.querySelectorAll('input,button').forEach(x => x.disabled = true); btn.textContent = 'Enviado';
+      if (j.status !== 'ativo') esperarLiberacao(j.id, msg);
+      return;
+    }
+    msg.textContent = j.erro || 'Erro ao enviar.'; msg.className = 'msg err';
+  } catch (err) { msg.textContent = 'Sem conexão. Tente de novo.'; msg.className = 'msg err'; }
+  btn.disabled = false; btn.textContent = 'Enviar cadastro';
+});
+</script>
+</body>
+</html>

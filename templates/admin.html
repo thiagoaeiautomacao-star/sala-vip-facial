@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="30">
+<title>Recepção {{ local }}</title>
+<style>
+  body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:#f5f5f7; color:#1d1d1f; }
+  header { background:#111; color:#fff; padding:14px 16px; display:flex; flex-wrap:wrap; gap:10px; align-items:center; justify-content:space-between; }
+  header h1 { font-size:1.15rem; margin:0; }
+  header .acts { display:flex; gap:8px; flex-wrap:wrap; }
+  header a, header button { background:#d4af37; color:#111; border:0; padding:8px 12px; border-radius:8px; text-decoration:none; font-weight:600; font-size:.9rem; cursor:pointer; }
+  .info { padding:10px 16px; font-size:.85rem; color:#555; }
+  .lista { padding:0 16px 32px; display:grid; gap:10px; }
+  .item { background:#fff; border-radius:12px; padding:12px; display:flex; gap:12px; align-items:center; box-shadow:0 1px 3px #0001; }
+  .item img { width:64px; height:85px; object-fit:cover; border-radius:8px; background:#ddd; }
+  .dados { flex:1; min-width:0; }
+  .dados b { display:block; }
+  .dados small { color:#666; display:block; }
+  .st { display:inline-block; font-size:.75rem; padding:2px 8px; border-radius:20px; margin-top:4px; }
+  .st-pendente { background:#fff3cd; } .st-ativo { background:#d1f2dc; } .st-erro { background:#f8d7da; }
+  .st-recusado, .st-revogado, .st-expirado { background:#e5e5ea; }
+  .btns { display:flex; flex-direction:column; gap:6px; }
+  .btns button { border:0; border-radius:8px; padding:8px 10px; font-weight:600; cursor:pointer; }
+  .ok { background:#1f9d55; color:#fff; } .no { background:#e5e5ea; } .rv { background:#c0392b; color:#fff; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Recepção · {{ local }}</h1>
+  <div class="acts">
+    <form method="post" action="/admin/abrir-porta"><button>🔓 Abrir porta</button></form>
+    <a href="/admin/qrcode">QR code da porta</a>
+    <a href="/admin/testar-facial" target="_blank">Testar facial</a>
+  </div>
+</header>
+<div class="info">
+  Facial: {{ facial_host }} · Aprovação: {{ 'automática' if auto else 'manual' }} ·
+  Validade do acesso: {{ (validade|string + ' h') if validade else 'sem prazo' }} · atualiza a cada 30 s
+</div>
+<div class="lista">
+{% for r in rows %}
+  <div class="item">
+    <img src="/admin/foto/{{ r.id }}" alt="">
+    <div class="dados">
+      <b>{{ r.nome }}</b>
+      <small>{{ r.telefone or '' }} {{ ('· CPF ' + r.documento) if r.documento else '' }}</small>
+      <small>{{ r.criado_em.replace('T', ' ') }}{% if r.valido_ate %} · até {{ r.valido_ate.replace('T', ' ') }}{% endif %}</small>
+      <span class="st st-{{ r.status }}">{{ r.status }}</span>
+      {% if r.erro %}<small style="color:#c0392b">{{ r.erro }}</small>{% endif %}
+    </div>
+    <div class="btns">
+      {% if r.status == 'pendente' %}
+        <form method="post" action="/admin/{{ r.id }}/aprovar"><button class="ok">Aprovar</button></form>
+        <form method="post" action="/admin/{{ r.id }}/recusar"><button class="no">Recusar</button></form>
+      {% elif r.status in ('erro', 'expirado', 'revogado') %}
+        <form method="post" action="/admin/{{ r.id }}/reenviar"><button class="ok">Liberar de novo</button></form>
+      {% elif r.status == 'ativo' %}
+        <form method="post" action="/admin/{{ r.id }}/revogar"><button class="rv">Revogar</button></form>
+      {% endif %}
+    </div>
+  </div>
+{% else %}
+  <p>Nenhum cadastro ainda.</p>
+{% endfor %}
+</div>
+</body>
+</html>
