@@ -10,7 +10,7 @@ IP=$(curl -4 -s https://api.ipify.org || hostname -I | awk '{print $1}')
 DOMINIO=${DOMINIO:-$(echo "$IP" | tr . -).sslip.io}
 
 echo ">> Instalando pacotes"
-export DEBIAN_FRONTEND=noninteractive
+export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a
 apt-get update -qq
 apt-get install -y -qq python3-venv wireguard-tools caddy git >/dev/null
 
