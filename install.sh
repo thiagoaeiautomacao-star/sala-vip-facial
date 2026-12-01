@@ -39,11 +39,14 @@ Restart=always
 WantedBy=multi-user.target
 UNIT
 
-cat > /etc/caddy/Caddyfile <<CADDY
+# NÃO sobrescreve o Caddyfile: cria um arquivo próprio e só adiciona um "import"
+[ -f /etc/caddy/Caddyfile ] && cp -n /etc/caddy/Caddyfile /etc/caddy/Caddyfile.bak-antes-salavip
+cat > /etc/caddy/salavip.caddy <<CADDY
 $DOMINIO {
     reverse_proxy 127.0.0.1:8080
 }
 CADDY
+grep -q 'import salavip.caddy' /etc/caddy/Caddyfile 2>/dev/null || echo 'import salavip.caddy' >> /etc/caddy/Caddyfile
 
 # helper da VPN: salavip-vpn /caminho/arquivo-do-unifi.conf 192.168.1.0/24
 cat > /usr/local/bin/salavip-vpn <<'VPN'
@@ -65,7 +68,8 @@ chmod +x /usr/local/bin/salavip-vpn
 if command -v ufw >/dev/null && ufw status | grep -q active; then ufw allow 80/tcp; ufw allow 443/tcp; fi
 systemctl daemon-reload
 systemctl enable --now salavip
-systemctl restart caddy salavip
+caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >/dev/null && systemctl reload caddy || { echo 'ERRO na config do Caddy - nada foi recarregado'; exit 1; }
+systemctl restart salavip
 sleep 3
 echo
 echo "============================================================"
