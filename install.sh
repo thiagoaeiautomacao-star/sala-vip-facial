@@ -49,7 +49,7 @@ $DOMINIO {
     reverse_proxy 127.0.0.1:$PORTA_APP
 }
 CADDY
-grep -q 'import salavip.caddy' /etc/caddy/Caddyfile 2>/dev/null || echo 'import salavip.caddy' >> /etc/caddy/Caddyfile
+grep -q 'import /etc/caddy/salavip.caddy' /etc/caddy/Caddyfile 2>/dev/null || printf '\nimport /etc/caddy/salavip.caddy\n' >> /etc/caddy/Caddyfile
 
 # helper da VPN: salavip-vpn /caminho/arquivo-do-unifi.conf 192.168.1.0/24
 cat > /usr/local/bin/salavip-vpn <<'VPN'
