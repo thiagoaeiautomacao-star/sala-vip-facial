@@ -92,6 +92,12 @@ CREATE TABLE IF NOT EXISTS entradas (
 );
 CREATE INDEX IF NOT EXISTS entradas_epoch ON entradas(epoch);
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS aberturas (  -- quem clicou em "Abrir porta" no painel
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  epoch INTEGER NOT NULL,
+  quem TEXT,
+  ip TEXT
+);
 """
 
 
@@ -271,13 +277,22 @@ def coletar_entradas():
                 nome = c["nome"] if c else nome
             quando = datetime.fromtimestamp(epoch, FUSO).strftime("%Y-%m-%d %H:%M:%S")
             liberado = 1 if r.get("Status") == "1" else 0
+            pelo_painel = False
+            if liberado and not uid:
+                a = con.execute(
+                    "SELECT quem FROM aberturas WHERE ABS(epoch - ?) <= 120 ORDER BY ABS(epoch - ?) LIMIT 1",
+                    (epoch, epoch),
+                ).fetchone()
+                if a:
+                    nome, pelo_painel = f"{a['quem']} (pelo painel)", True
             con.execute(
                 "INSERT INTO entradas (rec_no, epoch, quando, user_id, nome, cad_id, liberado, metodo, bruto) "
                 "VALUES (?,?,?,?,?,?,?,?,?)",
                 (rec_no, epoch, quando, uid, nome, cad_id, liberado, METODOS.get(r.get("Method", ""), r.get("Method", "")),
                  repr(r)[:1000]),
             )
-            novos.append((quando, uid, nome, cad_id, liberado))
+            if not pelo_painel:  # aberturas pelo painel já foram avisadas na hora do clique
+                novos.append((quando, uid, nome, cad_id, liberado))
         con.execute("INSERT OR IGNORE INTO meta (k, v) VALUES ('coletor_ok', ?)", (agora().isoformat(),))
         con.commit()
         if primeira_vez:
@@ -514,10 +529,17 @@ def admin_acao(cad_id, acao):
 @app.post("/admin/abrir-porta")
 @admin_required
 def admin_abrir():
+    quem = (request.authorization.username or "").strip() or "sem nome"
     try:
         facial.open_door()
     except IntelbrasError as e:
         return Response(f"Erro: {e}", 502)
+    db().execute("INSERT INTO aberturas (epoch, quem, ip) VALUES (?,?,?)",
+                 (int(time.time()), quem, request.headers.get("X-Forwarded-For", request.remote_addr)))
+    db().commit()
+    hora = datetime.now(FUSO).strftime("%d/%m %H:%M")
+    threading.Thread(target=telegram, args=(f"🔓 {quem} abriu a porta pelo painel da {NOME_LOCAL}\n🕒 {hora}",),
+                     daemon=True).start()
     return redirect(url_for("admin"))
 
 

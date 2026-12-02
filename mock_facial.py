@@ -71,7 +71,10 @@ def remove():
 
 @app.get("/cgi-bin/accessControl.cgi")
 def open_door():
+    import time
     log.append(("open", request.args.get("channel")))
+    entradas.append({"RecNo": len(entradas) + 1, "CreateTime": int(time.time()), "UserID": "", "CardName": "",
+                     "Status": 1, "Method": 41, "Type": "Entry", "ErrorCode": 0})
     return "OK"
 
 
