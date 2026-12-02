@@ -42,7 +42,7 @@
   <div class="item">
     {% if r.cad_id %}<img src="/admin/foto/{{ r.cad_id }}" alt="" loading="lazy">{% else %}<div class="sem"></div>{% endif %}
     <div class="dados">
-      <b>{{ r.nome or ('ID ' ~ r.user_id if r.user_id else 'Rosto não reconhecido') }}</b>
+      <b>{{ r.nome or ('ID ' ~ r.user_id if r.user_id else ('Porta aberta sem rosto (remoto, app ou botão)' if r.liberado else 'Rosto não reconhecido')) }}</b>
       <small>{{ r.quando[8:10] }}/{{ r.quando[5:7] }}/{{ r.quando[0:4] }} {{ r.quando[11:16] }} · {{ r.metodo }}{% if r.user_id %} · ID {{ r.user_id }}{% endif %}</small>
     </div>
     <span class="st {{ 'ok' if r.liberado else 'no' }}">{{ 'entrou' if r.liberado else 'negado' }}</span>

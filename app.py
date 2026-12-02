@@ -241,7 +241,7 @@ def ler_foto(cad_id):
 
 
 # ---------------- registro de entradas (backup de quem entrou) ----------------
-METODOS = {"15": "rosto", "1": "cartão", "0": "senha", "4": "digital", "21": "QR code"}
+METODOS = {"15": "rosto", "1": "cartão", "0": "senha", "4": "digital", "21": "QR code", "41": "abertura remota"}
 
 
 def coletar_entradas():
@@ -284,7 +284,9 @@ def coletar_entradas():
             return
         for quando, uid, nome, cad_id, liberado in novos:
             hora = quando[8:10] + "/" + quando[5:7] + " " + quando[11:16]
-            if liberado:
+            if liberado and not uid:
+                telegram(f"🔓 Porta aberta sem rosto na {NOME_LOCAL} (remoto, app ou botão)\n🕒 {hora}")
+            elif liberado:
                 tel = ""
                 if cad_id:
                     c = con.execute("SELECT telefone FROM cadastros WHERE id=?", (cad_id,)).fetchone()
