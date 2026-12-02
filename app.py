@@ -203,7 +203,7 @@ def manutencao():
     while True:
         try:
             with app.app_context():
-                limite = (agora() - timedelta(hours=max(VALIDADE_HORAS, 24))).isoformat()
+                limite = (agora() - timedelta(days=30)).isoformat()  # facial fora do ar por até 30 dias: reenvia sozinho
                 for r in db().execute(
                     "SELECT id FROM cadastros WHERE status='erro' AND criado_em > ?", (limite,)
                 ).fetchall():
