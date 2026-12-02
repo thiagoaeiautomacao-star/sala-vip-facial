@@ -526,6 +526,15 @@ def admin_acao(cad_id, acao):
     return redirect(url_for("admin"))
 
 
+@app.get("/admin/abrir-porta")
+@app.get("/admin/backup-agora")
+@app.get("/admin/telegram-teste")
+@admin_required
+def admin_get_acao():
+    # aberto pela barra de endereço / aba restaurada: não executa nada, volta para o painel
+    return redirect(url_for("admin"))
+
+
 @app.post("/admin/abrir-porta")
 @admin_required
 def admin_abrir():
