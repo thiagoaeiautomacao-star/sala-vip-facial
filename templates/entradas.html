@@ -31,6 +31,7 @@
     <a href="/admin">Cadastros</a>
     <a href="/admin/entradas.csv">Baixar planilha</a>
     {% if telegram_ok %}<form method="post" action="/admin/telegram-teste"><button>Testar Telegram</button></form>{% endif %}
+    {% if telegram_ok %}<form method="post" action="/admin/backup-agora"><button>💾 Backup agora</button></form>{% endif %}
   </div>
 </header>
 <div class="info">

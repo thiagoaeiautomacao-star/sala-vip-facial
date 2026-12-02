@@ -72,3 +72,4 @@ A foto é dado biométrico (sensível). A página pede consentimento explícito,
   1. No Telegram, fale com **@BotFather** → `/newbot` → copie o token.
   2. Na VPS: `/opt/salavip/venv/bin/python /opt/salavip/telegram_setup.py`, cole o token e mande uma mensagem ao bot (ou `/start@seu_bot` num grupo com o bot).
 - `TELEGRAM_NEGADOS=1` no `.env` avisa também tentativas negadas.
+- Todo dia às 23h (BACKUP_HORA) chega no Telegram um ZIP com o banco, as planilhas de cadastros e entradas e as selfies. Botão "Backup agora" em `/admin/entradas`.
