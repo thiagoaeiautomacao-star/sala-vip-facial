@@ -74,7 +74,10 @@ FACIAL_HOST=localhost:8081 FACIAL_PASS=admin123 python app.py
 > ⚠️ Testado contra o facial simulado. No aparelho real, se o firmware for antigo e recusar `AccessUser/AccessFace`, a alternativa é `recordUpdater.cgi` + `FaceInfoManager.cgi` (ajuste em `intelbras.py`). Mantenha o firmware atualizado.
 
 ## LGPD
-A foto é dado biométrico (sensível). A página pede consentimento explícito, a foto fica só no servidor da unidade e no facial, e o botão **Revogar** apaga do aparelho. Defina por quanto tempo guardar as fotos em `fotos/`.
+A foto é dado biométrico (sensível). A página pede consentimento explícito e o botão **Revogar** apaga do aparelho.
+- Avisos de entrada no Telegram vão **sem selfie** (`TELEGRAM_FOTO_ENTRADA=1` liga). A selfie só vai no aviso de cadastro novo/pendente, para aprovar.
+- Quem foi revogado, recusado, substituído ou expirou tem a **selfie e o CPF apagados** do servidor depois de `RETER_DIAS` (30) dias. Nome e celular ficam para o histórico de entradas.
+- O backup diário no Telegram vai **trancado com senha** (`BACKUP_SENHA`, AES-256; abra com o 7-Zip). Sem senha configurada, vai só a planilha, sem fotos e sem CPF.
 
 ## Registro de entradas e aviso no Telegram
 

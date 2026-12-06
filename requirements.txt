@@ -3,3 +3,4 @@ requests>=2.31
 pillow>=10.0
 qrcode>=7.4
 waitress>=3.0
+pyzipper>=0.3.6
