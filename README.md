@@ -18,6 +18,16 @@ Pessoa olha para o facial → porta abre (vitalício)
 - **Painel `/admin`** (opcional, com senha): só para manutenção — ver cadastros, revogar alguém, abrir a porta, imprimir o QR code, testar o facial.
 - **IDs**: os cadastros da sala VIP entram no facial a partir do ID 90001, para não misturar com quem já está cadastrado.
 
+## Segurança do cadastro
+
+- **QR code que muda (tela na porta):** abra `/tela-qr?chave=SUA_TELA_CHAVE` numa TV ou tablet na porta. O QR muda a cada `CODIGO_MINUTOS` (5 min); quem escaneia ali é liberado na hora. Foto do QR mandada no WhatsApp para de valer em até 10 minutos.
+- **Sem o código da tela** (QR impresso, link repassado): por padrão o cadastro fica **aguardando aprovação** no `/admin` e chega um aviso no Telegram (`CADASTRO_SEM_CODIGO=aprovacao`). Use `bloquear` para recusar, ou `liberar` para o comportamento antigo.
+- **Recadastro:** a foto nova só substitui a antiga sozinha se vier **do mesmo celular** (cookie do navegador). Mesmo celular/CPF digitado em outro aparelho vai para aprovação, e a pessoa antiga continua entrando até a recepção aprovar.
+- **Revogar com o facial fora do ar:** o sistema tenta remover de novo a cada minuto até conseguir e avisa no Telegram.
+- **Painel:** botões só funcionam clicados no próprio painel (outro site não consegue abrir a porta).
+- **Limite:** no máximo `CADASTRO_LIMITE_HORA` cadastros por IP por hora.
+- Testes: `pip install pytest && python -m pytest -q`
+
 ## Instalação (VPS Ubuntu + UniFi)
 
 O facial fica na rede da unidade (192.168.6.x); a VPS alcança ele por uma **VPN WireGuard do UniFi**, sem expor o facial na internet.
