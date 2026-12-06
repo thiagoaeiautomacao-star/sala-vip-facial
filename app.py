@@ -4,8 +4,13 @@ Fluxo: QR code na porta -> /cadastro (celular, tira selfie) -> servidor grava ->
 (aprovação automática ou manual em /admin) -> envia usuário + face ao facial ->
 a pessoa olha para o facial e a porta abre.
 """
+import base64
 import csv
+import hashlib
+import hmac
 import io
+import secrets
+from urllib.parse import urlsplit
 import zipfile
 import os
 import sqlite3
@@ -58,6 +63,13 @@ TELEGRAM_NEGADOS = env("TELEGRAM_NEGADOS", "0") == "1"  # avisa também tentativ
 BACKUP_HORA = int(env("BACKUP_HORA", "23"))  # hora (Brasília) do backup diário no Telegram; -1 desliga
 FUSO = ZoneInfo(env("FUSO", "America/Sao_Paulo"))
 ID_BASE = int(env("ID_BASE", "90000"))  # IDs no facial: 90001, 90002... (não colide com outros cadastros)
+# QR code que muda sozinho (tela na porta): só quem está na porta tem o código válido
+CODIGO_MINUTOS = max(1, int(env("CODIGO_MINUTOS", "5")))  # o código troca a cada N minutos (vale 2 janelas)
+CADASTRO_SEGREDO = env("CADASTRO_SEGREDO", "") or hashlib.sha256(("salavip-qr:" + ADMIN_PASS).encode()).hexdigest()
+# cadastro sem o código da tela (QR impresso, link repassado): aprovacao | bloquear | liberar
+CADASTRO_SEM_CODIGO = env("CADASTRO_SEM_CODIGO", "aprovacao").strip().lower()
+TELA_CHAVE = env("TELA_CHAVE", "")  # chave da tela da porta: /tela-qr?chave=...; vazio = pede senha do painel
+CADASTRO_LIMITE_HORA = int(env("CADASTRO_LIMITE_HORA", "5"))  # cadastros por IP por hora; 0 = sem limite
 
 os.makedirs(FOTOS_DIR, exist_ok=True)
 facial = IntelbrasFacial(FACIAL_HOST, FACIAL_USER, FACIAL_PASS, FACIAL_PORTA)
@@ -117,6 +129,12 @@ def close_db(_):
 
 with sqlite3.connect(DB_PATH) as c:
     c.executescript(SCHEMA)
+    # colunas novas em bancos já existentes
+    for coluna in ("dispositivo TEXT", "remover_pendente INTEGER NOT NULL DEFAULT 0"):
+        try:
+            c.execute(f"ALTER TABLE cadastros ADD COLUMN {coluna}")
+        except sqlite3.OperationalError:
+            pass  # já existe
 
 
 def agora():
@@ -168,7 +186,8 @@ def ativar(cad_id):
         # com "agora" o acesso só valeria daqui a 3h e o facial mostraria "acesso negado"
         facial.enroll(facial_id(cad_id), row["nome"], jpeg, inicio - timedelta(days=1), fim)
         db().execute(
-            "UPDATE cadastros SET status='ativo', valido_de=?, valido_ate=?, erro=NULL, atualizado_em=? WHERE id=?",
+            "UPDATE cadastros SET status='ativo', valido_de=?, valido_ate=?, erro=NULL, remover_pendente=0, "
+            "atualizado_em=? WHERE id=?",
             (inicio.isoformat(), fim.isoformat(), agora().isoformat(), cad_id),
         )
         ok = True
@@ -183,16 +202,34 @@ def ativar(cad_id):
 
 
 def remover(cad_id, novo_status):
+    """Tira a pessoa do facial. Se o facial estiver fora do ar, marca remover_pendente
+    e a manutenção tenta de novo a cada minuto até conseguir (senão a pessoa continuaria entrando)."""
     try:
         facial.remove_user(facial_id(cad_id))
-        erro = None
+        erro, pendente = None, 0
     except IntelbrasError as e:
-        erro = str(e)
+        erro, pendente = f"Ainda no facial, tentando remover de novo: {e}", 1
     db().execute(
-        "UPDATE cadastros SET status=?, erro=?, atualizado_em=? WHERE id=?",
-        (novo_status, erro, agora().isoformat(), cad_id),
+        "UPDATE cadastros SET status=?, erro=?, remover_pendente=?, atualizado_em=? WHERE id=?",
+        (novo_status, erro, pendente, agora().isoformat(), cad_id),
     )
     db().commit()
+    return not pendente
+
+
+def remover_pendentes():
+    """Refaz as remoções que falharam (revogado/substituído/expirado com o facial fora do ar)."""
+    for r in db().execute("SELECT id, nome, status FROM cadastros WHERE remover_pendente=1").fetchall():
+        try:
+            facial.remove_user(facial_id(r["id"]))
+        except IntelbrasError:
+            continue
+        db().execute(
+            "UPDATE cadastros SET remover_pendente=0, erro=NULL, atualizado_em=? WHERE id=? AND remover_pendente=1",
+            (agora().isoformat(), r["id"]),
+        )
+        db().commit()
+        telegram(f"✅ {r['nome']} foi removido do facial da {NOME_LOCAL} ({r['status']}).")
 
 
 def manutencao():
@@ -213,6 +250,7 @@ def manutencao():
                     (agora().isoformat(),),
                 ).fetchall():
                     remover(r["id"], "expirado")
+                remover_pendentes()
         except Exception as e:  # nunca derrubar a thread
             app.logger.warning("manutencao: %s", e)
         time.sleep(60)
@@ -389,18 +427,74 @@ def coletor():
         time.sleep(20)
 
 
-def substituir_anteriores(cad_id, telefone, documento):
-    """Se a mesma pessoa (mesmo celular ou CPF) se cadastrar de novo, a foto nova
-    substitui a antiga no facial em vez de ocupar outra vaga."""
+def anteriores(cad_id, telefone, documento):
+    """Cadastros ativos (ou aguardando reenvio) com o mesmo celular ou CPF."""
     if not telefone and not documento:
-        return
-    rows = db().execute(
-        "SELECT id FROM cadastros WHERE id<>? AND status IN ('ativo','erro') AND "
+        return []
+    return db().execute(
+        "SELECT id, dispositivo FROM cadastros WHERE id<>? AND status IN ('ativo','erro') AND "
         "((telefone<>'' AND telefone=?) OR (documento<>'' AND documento=?))",
         (cad_id, telefone, documento),
     ).fetchall()
-    for r in rows:
+
+
+def substituir_anteriores(cad_id, telefone, documento):
+    """A foto nova substitui a antiga no facial em vez de ocupar outra vaga.
+    Só chamar quando já se sabe que é a mesma pessoa (mesmo celular físico ou aprovado no painel)."""
+    for r in anteriores(cad_id, telefone, documento):
         remover(r["id"], "substituido")
+
+
+# ---------------- proteção do cadastro ----------------
+def codigo_qr(janela=None):
+    """Código que vai no QR da tela da porta; troca a cada CODIGO_MINUTOS."""
+    if janela is None:
+        janela = int(time.time() // (CODIGO_MINUTOS * 60))
+    return hmac.new(CADASTRO_SEGREDO.encode(), str(janela).encode(), hashlib.sha256).hexdigest()[:12]
+
+
+def codigo_valido(codigo):
+    if not codigo:
+        return False
+    janela = int(time.time() // (CODIGO_MINUTOS * 60))
+    return any(hmac.compare_digest(codigo.encode(), codigo_qr(j).encode()) for j in (janela, janela - 1))
+
+
+_tentativas = {}
+_tentativas_lock = threading.Lock()
+
+
+def ip_cliente():
+    # o Caddy coloca o IP real do celular no fim do X-Forwarded-For
+    xff = request.headers.get("X-Forwarded-For", "")
+    return xff.split(",")[-1].strip() if xff else (request.remote_addr or "")
+
+
+def passou_do_limite(ip):
+    """Limita cadastros por IP por hora (evita encher a memória do facial com lixo)."""
+    if CADASTRO_LIMITE_HORA <= 0:
+        return False
+    agora_s = time.time()
+    with _tentativas_lock:
+        lista = [t for t in _tentativas.get(ip, []) if agora_s - t < 3600]
+        if len(lista) >= CADASTRO_LIMITE_HORA:
+            _tentativas[ip] = lista
+            return True
+        lista.append(agora_s)
+        _tentativas[ip] = lista
+        return False
+
+
+@app.before_request
+def bloquear_outros_sites():
+    """Ações do painel (abrir porta, revogar...) só valem se o clique veio do próprio painel.
+    Sem isto, um site qualquer aberto no PC da recepção poderia apertar os botões sozinho."""
+    if request.method != "POST" or not request.path.startswith("/admin"):
+        return None
+    origem = request.headers.get("Origin") or request.headers.get("Referer") or ""
+    if not origem or urlsplit(origem).netloc != request.host:
+        return Response("Ação bloqueada: use os botões do próprio painel.", 403)
+    return None
 
 
 # ---------------- público ----------------
@@ -430,18 +524,35 @@ def logo():
         return Response(f.read(), mimetype=tipos[p.rsplit(".", 1)[1]], headers={"Cache-Control": "max-age=3600"})
 
 
+COOKIE_DISP = "salavip_disp"
+
+
 @app.get("/cadastro")
 def cadastro():
-    return render_template("cadastro.html", local=NOME_LOCAL, tem_logo=bool(logo_arquivo()))
+    codigo = request.args.get("c", "")
+    bloqueado = CADASTRO_SEM_CODIGO == "bloquear" and not codigo_valido(codigo)
+    resp = Response(render_template("cadastro.html", local=NOME_LOCAL, tem_logo=bool(logo_arquivo()),
+                                    codigo=codigo, bloqueado=bloqueado))
+    if not request.cookies.get(COOKIE_DISP):
+        # identifica este celular: o recadastro só substitui a foto antiga se vier do mesmo aparelho
+        resp.set_cookie(COOKIE_DISP, secrets.token_hex(16), max_age=5 * 365 * 86400, httponly=True,
+                        samesite="Lax", secure=PUBLIC_URL.startswith("https"))
+    return resp
 
 
 @app.post("/api/cadastro")
 def api_cadastro():
-    nome = (request.form.get("nome") or "").strip()
-    telefone = (request.form.get("telefone") or "").strip()
-    documento = (request.form.get("documento") or "").strip()
+    nome = (request.form.get("nome") or "").strip()[:80]
+    telefone = (request.form.get("telefone") or "").strip()[:30]
+    documento = (request.form.get("documento") or "").strip()[:30]
     consentimento = request.form.get("consentimento") == "1"
     foto = request.files.get("foto")
+    dispositivo = (request.cookies.get(COOKIE_DISP) or "")[:64]
+    com_codigo = codigo_valido(request.form.get("c", ""))
+    if not com_codigo and CADASTRO_SEM_CODIGO == "bloquear":
+        return jsonify(ok=False, erro="Escaneie o QR code da tela na porta da Sala VIP para se cadastrar."), 403
+    if passou_do_limite(ip_cliente()):
+        return jsonify(ok=False, erro="Muitas tentativas. Tente de novo mais tarde."), 429
     if len(nome) < 3:
         return jsonify(ok=False, erro="Informe seu nome completo."), 400
     if not consentimento:
@@ -455,15 +566,25 @@ def api_cadastro():
 
     ts = agora().isoformat()
     cur = db().execute(
-        "INSERT INTO cadastros (nome, telefone, documento, criado_em, atualizado_em) VALUES (?,?,?,?,?)",
-        (nome, telefone, documento, ts, ts),
+        "INSERT INTO cadastros (nome, telefone, documento, dispositivo, criado_em, atualizado_em) VALUES (?,?,?,?,?,?)",
+        (nome, telefone, documento, dispositivo, ts, ts),
     )
     cad_id = cur.lastrowid
     db().commit()
     with open(foto_path(cad_id), "wb") as f:
         f.write(jpeg)
 
-    if AUTO_APROVAR:
+    # Por que iria para aprovação manual em vez de liberar sozinho?
+    motivo = None
+    if not com_codigo and CADASTRO_SEM_CODIGO != "liberar":
+        motivo = "Cadastro sem o QR code da tela da porta (link repassado ou QR impresso)."
+    conflitos = anteriores(cad_id, telefone, documento)
+    if conflitos and not all(dispositivo and r["dispositivo"] == dispositivo for r in conflitos):
+        # mesmo celular/CPF digitado, mas de outro aparelho: pode ser alguém tentando tomar o lugar de outra pessoa
+        ids = ", ".join("#" + str(r["id"]) for r in conflitos)
+        motivo = f"Mesmo celular/CPF do cadastro {ids}, feito de outro aparelho. Ao aprovar, o antigo é substituído."
+
+    if AUTO_APROVAR and not motivo:
         substituir_anteriores(cad_id, telefone, documento)
         if ativar(cad_id):
             if TELEGRAM_CADASTROS:
@@ -476,6 +597,16 @@ def api_cadastro():
             return jsonify(ok=True, id=cad_id, status="ativo", msg="Pronto! Olhe para o leitor facial da porta para entrar.")
         return jsonify(ok=True, id=cad_id, status="erro",
                        msg="Cadastro recebido! Estamos enviando para o leitor, aguarde um instante nesta tela.")
+    if motivo:
+        db().execute("UPDATE cadastros SET erro=? WHERE id=?", (motivo, cad_id))
+        db().commit()
+        if AUTO_APROVAR:  # quem conta com tudo automático precisa saber que tem alguém esperando
+            threading.Thread(
+                target=telegram,
+                args=(f"⏳ Cadastro aguardando aprovação no painel da {NOME_LOCAL}\n👤 {nome}\n📱 {telefone or '-'}"
+                      f"\n❓ {motivo}", jpeg),
+                daemon=True,
+            ).start()
     return jsonify(ok=True, id=cad_id, status="pendente", msg="Cadastro enviado! Aguarde a liberação.")
 
 
@@ -490,7 +621,7 @@ def admin_required(fn):
     @wraps(fn)
     def wrap(*a, **kw):
         auth = request.authorization
-        if not auth or auth.password != ADMIN_PASS:
+        if not auth or not hmac.compare_digest((auth.password or "").encode(), ADMIN_PASS.encode()):
             return Response("Login necessário", 401, {"WWW-Authenticate": 'Basic realm="Sala VIP"'})
         return fn(*a, **kw)
 
@@ -517,12 +648,19 @@ def admin_foto(cad_id):
 @admin_required
 def admin_acao(cad_id, acao):
     if acao in ("aprovar", "reenviar"):
+        row = db().execute("SELECT telefone, documento FROM cadastros WHERE id=?", (cad_id,)).fetchone()
+        if acao == "aprovar" and row:  # a recepção conferiu: o cadastro novo substitui o antigo da mesma pessoa
+            substituir_anteriores(cad_id, row["telefone"], row["documento"])
         ativar(cad_id)
     elif acao == "recusar":
         db().execute("UPDATE cadastros SET status='recusado', atualizado_em=? WHERE id=?", (agora().isoformat(), cad_id))
         db().commit()
     elif acao == "revogar":
-        remover(cad_id, "revogado")
+        if not remover(cad_id, "revogado"):
+            row = db().execute("SELECT nome FROM cadastros WHERE id=?", (cad_id,)).fetchone()
+            threading.Thread(target=telegram, daemon=True, args=(
+                f"⚠️ Não consegui tirar {row['nome'] if row else cad_id} do facial da {NOME_LOCAL} agora "
+                "(facial ou VPN fora do ar). Vou tentar de novo sozinho a cada minuto.",)).start()
     return redirect(url_for("admin"))
 
 
@@ -615,9 +753,34 @@ def admin_qrcode_png():
     return Response(buf.getvalue(), mimetype="image/png")
 
 
-threading.Thread(target=manutencao, daemon=True).start()
-threading.Thread(target=coletor, daemon=True).start()
-threading.Thread(target=agendador_backup, daemon=True).start()
+def qr_png(url):
+    img = qrcode.make(url, box_size=12, border=2)
+    buf = io.BytesIO()
+    img.save(buf, "PNG")
+    return buf.getvalue()
+
+
+@app.get("/tela-qr")
+def tela_qr():
+    """Tela da porta (TV/tablet): QR code que muda a cada CODIGO_MINUTOS.
+    Abra uma vez em /tela-qr?chave=TELA_CHAVE e deixe na tela; ela se atualiza sozinha."""
+    if TELA_CHAVE:
+        if not hmac.compare_digest(request.args.get("chave", "").encode(), TELA_CHAVE.encode()):
+            return Response("Chave da tela incorreta.", 403)
+    else:
+        auth = request.authorization
+        if not auth or not hmac.compare_digest((auth.password or "").encode(), ADMIN_PASS.encode()):
+            return Response("Login necessário", 401, {"WWW-Authenticate": 'Basic realm="Sala VIP"'})
+    url = f"{PUBLIC_URL}/cadastro?c={codigo_qr()}"
+    qr = base64.b64encode(qr_png(url)).decode()
+    return render_template("tela_qr.html", local=NOME_LOCAL, qr=qr, tem_logo=bool(logo_arquivo()),
+                           recarregar=min(60, CODIGO_MINUTOS * 30))
+
+
+if env("SALAVIP_SEM_THREADS", "0") != "1":  # nos testes automáticos não sobe as rotinas de fundo
+    threading.Thread(target=manutencao, daemon=True).start()
+    threading.Thread(target=coletor, daemon=True).start()
+    threading.Thread(target=agendador_backup, daemon=True).start()
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(env("PORT", "8080")))

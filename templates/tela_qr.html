@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="{{ recarregar }}">
+<title>Cadastro {{ local }}</title>
+<style>
+  html, body { margin:0; height:100%; background:#0f0f12; color:#fff; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+  main { height:100%; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3vh; text-align:center; padding:2vh; box-sizing:border-box; }
+  .logo { max-height:12vh; max-width:40vw; }
+  h1 { margin:0; color:#d4af37; font-size:6vh; }
+  p { margin:0; font-size:3.2vh; color:#ddd; }
+  .qr { background:#fff; border:1vh solid #d4af37; border-radius:2vh; padding:1vh; height:52vh; aspect-ratio:1; }
+  .qr img { width:100%; height:100%; display:block; }
+  small { color:#888; font-size:2vh; }
+</style>
+</head>
+<body>
+<main>
+  {% if tem_logo %}<img class="logo" src="/logo" alt="RS Mobilidade">{% endif %}
+  <h1>{{ local }}</h1>
+  <p>Aponte a câmera do celular, cadastre-se e entre com o seu rosto</p>
+  <div class="qr"><img src="data:image/png;base64,{{ qr }}" alt="QR code de cadastro"></div>
+  <small>O código muda sozinho de tempos em tempos. Sua foto é usada apenas para liberar o acesso (LGPD).</small>
+</main>
+</body>
+</html>

@@ -1,0 +1,166 @@
+"""Testes das proteções do cadastro e do painel (rodam sem o facial de verdade).
+
+Rodar:  pip install pytest  &&  python -m pytest -q
+"""
+import base64
+import io
+import os
+import sys
+import tempfile
+
+import pytest
+from PIL import Image
+
+_tmp = tempfile.mkdtemp()
+os.environ.update(
+    DB_PATH=os.path.join(_tmp, "t.db"), FOTOS_DIR=os.path.join(_tmp, "fotos"), SALAVIP_SEM_THREADS="1",
+    ADMIN_PASS="senha-teste", PUBLIC_URL="https://vip.exemplo", AUTO_APROVAR="1",
+    CADASTRO_SEM_CODIGO="aprovacao", CADASTRO_LIMITE_HORA="0", TELEGRAM_TOKEN="", TELEGRAM_CHAT_ID="",
+)
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import app as A  # noqa: E402
+from intelbras import IntelbrasError  # noqa: E402
+
+
+class FacialFalso:
+    def __init__(self):
+        self.usuarios, self.fora_do_ar, self.portas_abertas = set(), False, 0
+
+    def _checa(self):
+        if self.fora_do_ar:
+            raise IntelbrasError("facial fora do ar")
+
+    def enroll(self, uid, *_):
+        self._checa()
+        self.usuarios.add(uid)
+
+    def remove_user(self, uid):
+        self._checa()
+        self.usuarios.discard(uid)
+
+    def open_door(self):
+        self._checa()
+        self.portas_abertas += 1
+
+
+@pytest.fixture(autouse=True)
+def limpo(monkeypatch):
+    f = FacialFalso()
+    monkeypatch.setattr(A, "facial", f)
+    with A.app.app_context():
+        A.db().execute("DELETE FROM cadastros")
+        A.db().commit()
+    A._tentativas.clear()
+    yield f
+
+
+def selfie():
+    buf = io.BytesIO()
+    Image.new("RGB", (300, 400), (200, 150, 120)).save(buf, "JPEG")
+    return buf.getvalue()
+
+
+def cadastrar(cliente, telefone="16999990000", codigo=None, nome="Fulano de Tal"):
+    dados = {"nome": nome, "telefone": telefone, "consentimento": "1", "foto": (io.BytesIO(selfie()), "s.jpg")}
+    if codigo is not None:
+        dados["c"] = codigo
+    return cliente.post("/api/cadastro", data=dados, content_type="multipart/form-data").get_json()
+
+
+def novo_celular():
+    c = A.app.test_client()
+    c.get("/cadastro")  # recebe o cookie que identifica o aparelho
+    return c
+
+
+ADMIN = {"Authorization": "Basic " + base64.b64encode(b"recepcao:senha-teste").decode()}
+
+
+# ---- 1. cadastro só libera sozinho com o QR da tela ----
+def test_com_codigo_da_tela_libera_na_hora(limpo):
+    r = cadastrar(novo_celular(), codigo=A.codigo_qr())
+    assert r["status"] == "ativo" and A.facial_id(r["id"]) in limpo.usuarios
+
+
+def test_sem_codigo_vai_para_aprovacao(limpo):
+    r = cadastrar(novo_celular())
+    assert r["status"] == "pendente" and not limpo.usuarios
+
+
+def test_codigo_velho_nao_vale():
+    assert not A.codigo_valido(A.codigo_qr(0))
+    assert A.codigo_valido(A.codigo_qr())
+
+
+def test_modo_bloquear(monkeypatch, limpo):
+    monkeypatch.setattr(A, "CADASTRO_SEM_CODIGO", "bloquear")
+    r = novo_celular().post("/api/cadastro", data={"nome": "Fulano"})
+    assert r.status_code == 403 and not limpo.usuarios
+
+
+def test_limite_por_ip(monkeypatch):
+    monkeypatch.setattr(A, "CADASTRO_LIMITE_HORA", 2)
+    c = novo_celular()
+    assert cadastrar(c, telefone="1")["ok"] and cadastrar(c, telefone="2")["ok"]
+    r = c.post("/api/cadastro", data={"nome": "Fulano"})
+    assert r.status_code == 429
+
+
+# ---- 2. recadastro com celular de outra pessoa não derruba ela ----
+def test_mesmo_aparelho_substitui(limpo):
+    c = novo_celular()
+    a = cadastrar(c, codigo=A.codigo_qr())
+    b = cadastrar(c, codigo=A.codigo_qr())
+    assert b["status"] == "ativo"
+    assert limpo.usuarios == {A.facial_id(b["id"])}
+
+
+def test_outro_aparelho_com_mesmo_celular_nao_tira_a_vitima(limpo):
+    vitima = cadastrar(novo_celular(), codigo=A.codigo_qr())
+    golpe = cadastrar(novo_celular(), codigo=A.codigo_qr())
+    assert golpe["status"] == "pendente"
+    assert limpo.usuarios == {A.facial_id(vitima["id"])}
+
+
+def test_aprovar_no_painel_substitui(limpo):
+    antigo = cadastrar(novo_celular(), codigo=A.codigo_qr())
+    novo = cadastrar(novo_celular(), codigo=A.codigo_qr())
+    c = A.app.test_client()
+    c.post(f"/admin/{novo['id']}/aprovar", headers={**ADMIN, "Origin": "http://localhost"})
+    assert limpo.usuarios == {A.facial_id(novo["id"])}
+    assert A.facial_id(antigo["id"]) not in limpo.usuarios
+
+
+# ---- 3. revogar com o facial fora do ar é refeito depois ----
+def test_revogar_offline_tenta_de_novo(limpo):
+    r = cadastrar(novo_celular(), codigo=A.codigo_qr())
+    limpo.fora_do_ar = True
+    c = A.app.test_client()
+    c.post(f"/admin/{r['id']}/revogar", headers={**ADMIN, "Origin": "http://localhost"})
+    assert A.facial_id(r["id"]) in limpo.usuarios  # ainda lá
+    with A.app.app_context():
+        A.remover_pendentes()  # facial ainda fora: continua pendente
+        assert A.db().execute("SELECT remover_pendente FROM cadastros WHERE id=?", (r["id"],)).fetchone()[0] == 1
+        limpo.fora_do_ar = False
+        A.remover_pendentes()
+        assert A.db().execute("SELECT remover_pendente FROM cadastros WHERE id=?", (r["id"],)).fetchone()[0] == 0
+    assert A.facial_id(r["id"]) not in limpo.usuarios
+
+
+# ---- 4. outro site não consegue apertar os botões do painel ----
+def test_abrir_porta_de_outro_site_bloqueado(limpo):
+    c = A.app.test_client()
+    assert c.post("/admin/abrir-porta", headers={**ADMIN, "Origin": "https://site-malicioso.com"}).status_code == 403
+    assert c.post("/admin/abrir-porta", headers=ADMIN).status_code == 403  # sem origem
+    assert limpo.portas_abertas == 0
+    assert c.post("/admin/abrir-porta", headers={**ADMIN, "Origin": "http://localhost"}).status_code == 302
+    assert limpo.portas_abertas == 1
+
+
+def test_tela_qr_pede_senha_ou_chave(monkeypatch):
+    c = A.app.test_client()
+    assert c.get("/tela-qr").status_code == 401
+    assert c.get("/tela-qr", headers=ADMIN).status_code == 200
+    monkeypatch.setattr(A, "TELA_CHAVE", "tv123")
+    assert c.get("/tela-qr?chave=errada").status_code == 403
+    assert c.get("/tela-qr?chave=tv123").status_code == 200
