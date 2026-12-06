@@ -164,3 +164,38 @@ def test_tela_qr_pede_senha_ou_chave(monkeypatch):
     monkeypatch.setattr(A, "TELA_CHAVE", "tv123")
     assert c.get("/tela-qr?chave=errada").status_code == 403
     assert c.get("/tela-qr?chave=tv123").status_code == 200
+
+
+# ---- botões Aprovar/Recusar no Telegram ----
+def _clique(cad_id, acao="aprovar", chat="555"):
+    return {"id": "x", "data": f"{acao}:{cad_id}", "from": {"first_name": "Thiago"},
+            "message": {"message_id": 1, "chat": {"id": int(chat)}, "caption": "⏳ ..."}}
+
+
+def test_aprovar_pelo_telegram(monkeypatch, limpo):
+    monkeypatch.setattr(A, "TELEGRAM_CHAT_ID", "555")
+    antigo = cadastrar(novo_celular(), codigo=A.codigo_qr())
+    novo = cadastrar(novo_celular(), codigo=A.codigo_qr())
+    with A.app.app_context():
+        assert A.tratar_botao(_clique(novo["id"])).startswith("✅")
+        assert "já está" in A.tratar_botao(_clique(novo["id"]))  # segundo clique não faz nada
+    assert limpo.usuarios == {A.facial_id(novo["id"])}
+    assert A.facial_id(antigo["id"]) not in limpo.usuarios
+
+
+def test_recusar_pelo_telegram(monkeypatch, limpo):
+    monkeypatch.setattr(A, "TELEGRAM_CHAT_ID", "555")
+    r = cadastrar(novo_celular())
+    with A.app.app_context():
+        assert A.tratar_botao(_clique(r["id"], "recusar")).startswith("❌")
+        assert A.db().execute("SELECT status FROM cadastros WHERE id=?", (r["id"],)).fetchone()[0] == "recusado"
+    assert not limpo.usuarios
+
+
+def test_botao_de_outra_conversa_ignorado(monkeypatch, limpo):
+    monkeypatch.setattr(A, "TELEGRAM_CHAT_ID", "555")
+    r = cadastrar(novo_celular())
+    with A.app.app_context():
+        assert A.tratar_botao(_clique(r["id"], chat="999")) == "Conversa não autorizada."
+        assert A.tratar_botao({**_clique(r["id"]), "data": "abrir:1"}) == "Botão inválido."
+    assert not limpo.usuarios
