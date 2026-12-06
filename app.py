@@ -21,6 +21,7 @@ from datetime import datetime, timedelta
 from functools import wraps
 from zoneinfo import ZoneInfo
 
+import pyzipper
 import requests
 
 import qrcode
@@ -62,6 +63,9 @@ TELEGRAM_CHAT_ID = env("TELEGRAM_CHAT_ID", "")
 TELEGRAM_CADASTROS = env("TELEGRAM_CADASTROS", "1") == "1"  # avisa cada cadastro novo (com a selfie)
 TELEGRAM_NEGADOS = env("TELEGRAM_NEGADOS", "0") == "1"  # avisa também tentativas negadas
 TELEGRAM_BOTOES = env("TELEGRAM_BOTOES", "1") == "1"  # botões Aprovar/Recusar na mensagem de cadastro pendente
+TELEGRAM_FOTO_ENTRADA = env("TELEGRAM_FOTO_ENTRADA", "0") == "1"  # selfie em cada aviso de entrada (LGPD: padrão não)
+RETER_DIAS = int(env("RETER_DIAS", "30"))  # apaga foto e CPF de revogados/recusados/substituídos após N dias
+BACKUP_SENHA = env("BACKUP_SENHA", "")  # senha do ZIP do backup (AES-256); vazio = backup sem fotos e sem CPF
 BACKUP_HORA = int(env("BACKUP_HORA", "23"))  # hora (Brasília) do backup diário no Telegram; -1 desliga
 FUSO = ZoneInfo(env("FUSO", "America/Sao_Paulo"))
 ID_BASE = int(env("ID_BASE", "90000"))  # IDs no facial: 90001, 90002... (não colide com outros cadastros)
@@ -219,6 +223,28 @@ def remover(cad_id, novo_status):
     return not pendente
 
 
+def apagar_dados_antigos():
+    """LGPD: quem saiu (revogado, recusado, substituído, expirado) há mais de RETER_DIAS
+    tem a selfie e o CPF apagados do servidor. Nome e celular ficam para o histórico de entradas.
+    Só apaga depois de confirmado que a pessoa já saiu do facial."""
+    if RETER_DIAS < 0:
+        return 0
+    limite = (agora() - timedelta(days=RETER_DIAS)).isoformat()
+    n = 0
+    for r in db().execute(
+        "SELECT id FROM cadastros WHERE status IN ('revogado','recusado','substituido','expirado') "
+        "AND remover_pendente=0 AND atualizado_em < ?", (limite,)
+    ).fetchall():
+        try:
+            os.remove(foto_path(r["id"]))
+            n += 1
+        except FileNotFoundError:
+            pass
+        db().execute("UPDATE cadastros SET documento=NULL WHERE id=? AND documento IS NOT NULL", (r["id"],))
+    db().commit()
+    return n
+
+
 def remover_pendentes():
     """Refaz as remoções que falharam (revogado/substituído/expirado com o facial fora do ar)."""
     for r in db().execute("SELECT id, nome, status FROM cadastros WHERE remover_pendente=1").fetchall():
@@ -253,6 +279,7 @@ def manutencao():
                 ).fetchall():
                     remover(r["id"], "expirado")
                 remover_pendentes()
+                apagar_dados_antigos()
         except Exception as e:  # nunca derrubar a thread
             app.logger.warning("manutencao: %s", e)
         time.sleep(60)
@@ -352,7 +379,7 @@ def coletar_entradas():
                     c = con.execute("SELECT telefone FROM cadastros WHERE id=?", (cad_id,)).fetchone()
                     tel = f"\n📱 {c['telefone']}" if c and c["telefone"] else ""
                 telegram(f"✅ Entrou na {NOME_LOCAL}\n👤 {nome or 'ID ' + uid}{tel}\n🕒 {hora}",
-                         ler_foto(cad_id) if cad_id else None)
+                         ler_foto(cad_id) if (cad_id and TELEGRAM_FOTO_ENTRADA) else None)
             elif TELEGRAM_NEGADOS:
                 telegram(f"⛔ Acesso negado na {NOME_LOCAL}\n👤 {nome or 'rosto não reconhecido'}\n🕒 {hora}")
     finally:
@@ -362,24 +389,32 @@ def coletar_entradas():
 # ---------------- backup diário no Telegram ----------------
 def montar_backup():
     """ZIP com cópia consistente do banco, planilhas de cadastros e entradas e as selfies
-    (as fotos só entram se o arquivo couber no limite de 50 MB do Telegram)."""
+    (as fotos só entram se o arquivo couber no limite de 50 MB do Telegram).
+    Com BACKUP_SENHA: ZIP trancado com AES-256 (abre no 7-Zip/WinRAR com a senha).
+    Sem senha: vai só a planilha, sem banco, sem fotos e sem CPF (LGPD)."""
     buf = io.BytesIO()
     copia = DB_PATH + ".backup"
     src, dst = sqlite3.connect(DB_PATH), sqlite3.connect(copia)
     src.backup(dst)
     src.close(); dst.close()
     con = sqlite3.connect(copia)
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        z.write(copia, "salavip.db")
+    completo = bool(BACKUP_SENHA)
+    with pyzipper.AESZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED,
+                             encryption=pyzipper.WZ_AES if completo else None) as z:
+        if completo:
+            z.setpassword(BACKUP_SENHA.encode())
+            z.write(copia, "salavip.db")
         for tabela, nome in (("cadastros", "cadastros.csv"), ("entradas", "entradas.csv")):
             cur = con.execute(f"SELECT * FROM {tabela}")
+            cols = [d[0] for d in cur.description]
+            tirar = set() if completo else {i for i, c in enumerate(cols) if c in ("documento", "dispositivo", "bruto")}
             t = io.StringIO()
             w = csv.writer(t, delimiter=";")
-            w.writerow([d[0] for d in cur.description])
-            w.writerows(cur.fetchall())
+            w.writerow([c for i, c in enumerate(cols) if i not in tirar])
+            w.writerows([[v for i, v in enumerate(row) if i not in tirar] for row in cur.fetchall()])
             z.writestr(nome, "\ufeff" + t.getvalue())
         total = sum(os.path.getsize(os.path.join(FOTOS_DIR, f)) for f in os.listdir(FOTOS_DIR))
-        fotos = total < 40 * 1024 * 1024
+        fotos = completo and total < 40 * 1024 * 1024
         if fotos:
             for f in sorted(os.listdir(FOTOS_DIR)):
                 z.write(os.path.join(FOTOS_DIR, f), "fotos/" + f)
@@ -396,7 +431,9 @@ def enviar_backup():
     dados, n_cad, n_ent, fotos = montar_backup()
     dia = datetime.now(FUSO).strftime("%Y-%m-%d")
     legenda = (f"💾 Backup {NOME_LOCAL} {dia}\n{n_cad} cadastros ativos · {n_ent} entradas nas últimas 24 h"
-               + ("" if fotos else "\n(fotos não incluídas: passaram de 40 MB)"))
+               + ("\n🔒 Arquivo com senha: abra com o 7-Zip." if BACKUP_SENHA else
+                  "\n⚠️ Sem BACKUP_SENHA no .env: foi só a planilha, sem fotos e sem CPF.")
+               + ("" if fotos or not BACKUP_SENHA else "\n(fotos não incluídas: passaram de 40 MB)"))
     try:
         r = requests.post(f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendDocument",
                           data={"chat_id": TELEGRAM_CHAT_ID, "caption": legenda},
@@ -732,8 +769,10 @@ def admin():
 @app.get("/admin/foto/<int:cad_id>")
 @admin_required
 def admin_foto(cad_id):
-    with open(foto_path(cad_id), "rb") as f:
-        return Response(f.read(), mimetype="image/jpeg")
+    foto = ler_foto(cad_id)
+    if foto is None:  # apagada pela regra de LGPD (RETER_DIAS)
+        return Response(status=404)
+    return Response(foto, mimetype="image/jpeg")
 
 
 @app.post("/admin/<int:cad_id>/<acao>")

@@ -209,3 +209,63 @@ def test_aprovar_pelo_telegram_com_facial_fora_mostra_motivo(monkeypatch, limpo)
         resp = A.tratar_botao(_clique(r["id"]))
         assert resp.startswith("⚠️") and "facial fora do ar" in resp
         assert "aguardando o facial" in A.tratar_botao(_clique(r["id"]))
+
+
+# ---- LGPD: apagar foto e CPF de quem saiu ----
+def test_apaga_foto_e_cpf_de_revogado_antigo(limpo):
+    r = cadastrar(novo_celular(), codigo=A.codigo_qr())
+    ativo = cadastrar(novo_celular(), telefone="16900000000", codigo=A.codigo_qr())
+    with A.app.app_context():
+        A.db().execute("UPDATE cadastros SET documento='123' WHERE id IN (?,?)", (r["id"], ativo["id"]))
+        A.remover(r["id"], "revogado")
+        assert A.apagar_dados_antigos() == 0  # ainda dentro do prazo
+        A.db().execute("UPDATE cadastros SET atualizado_em='2000-01-01T00:00:00' WHERE id IN (?,?)",
+                       (r["id"], ativo["id"]))
+        A.db().commit()
+        assert A.apagar_dados_antigos() == 1
+        assert A.db().execute("SELECT documento FROM cadastros WHERE id=?", (r["id"],)).fetchone()[0] is None
+        assert A.db().execute("SELECT documento FROM cadastros WHERE id=?", (ativo["id"],)).fetchone()[0] == "123"
+    assert not os.path.exists(A.foto_path(r["id"])) and os.path.exists(A.foto_path(ativo["id"]))
+    assert A.app.test_client().get(f"/admin/foto/{r['id']}", headers=ADMIN).status_code == 404
+
+
+def test_nao_apaga_se_ainda_esta_no_facial(limpo):
+    r = cadastrar(novo_celular(), codigo=A.codigo_qr())
+    limpo.fora_do_ar = True
+    with A.app.app_context():
+        A.remover(r["id"], "revogado")
+        A.db().execute("UPDATE cadastros SET atualizado_em='2000-01-01T00:00:00' WHERE id=?", (r["id"],))
+        A.db().commit()
+        assert A.apagar_dados_antigos() == 0
+    assert os.path.exists(A.foto_path(r["id"]))
+
+
+# ---- LGPD: backup com senha ----
+def _arquivos_backup(dados, senha=None):
+    import pyzipper
+    with pyzipper.AESZipFile(io.BytesIO(dados)) as z:
+        if senha:
+            z.setpassword(senha.encode())
+        return {n: z.read(n) for n in z.namelist()}
+
+
+def test_backup_com_senha_trancado(monkeypatch):
+    import pyzipper
+    monkeypatch.setattr(A, "BACKUP_SENHA", "Segredo123")
+    cadastrar(novo_celular(), codigo=A.codigo_qr())
+    dados, *_ = A.montar_backup()
+    with pytest.raises(RuntimeError):
+        _arquivos_backup(dados)  # sem senha não abre
+    arqs = _arquivos_backup(dados, "Segredo123")
+    assert "salavip.db" in arqs and any(n.startswith("fotos/") for n in arqs)
+
+
+def test_backup_sem_senha_sem_fotos_nem_cpf(monkeypatch):
+    monkeypatch.setattr(A, "BACKUP_SENHA", "")
+    r = cadastrar(novo_celular(), codigo=A.codigo_qr())
+    with A.app.app_context():
+        A.db().execute("UPDATE cadastros SET documento='99988877766' WHERE id=?", (r["id"],))
+        A.db().commit()
+    arqs = _arquivos_backup(A.montar_backup()[0])
+    assert set(arqs) == {"cadastros.csv", "entradas.csv"}
+    assert b"99988877766" not in arqs["cadastros.csv"] and b"documento" not in arqs["cadastros.csv"]
