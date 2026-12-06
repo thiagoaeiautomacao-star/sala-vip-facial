@@ -485,14 +485,18 @@ def tratar_botao(cb):
     if not row:
         return "Cadastro não encontrado."
     if row["status"] != "pendente":
-        return f"Esse cadastro já está: {row['status']}."
+        nomes = {"ativo": "já aprovado", "recusado": "já recusado", "erro": "aprovado, aguardando o facial aceitar",
+                 "revogado": "revogado", "substituido": "substituído por um cadastro mais novo"}
+        return f"Esse cadastro está: {nomes.get(row['status'], row['status'])}."
     quem = ((cb.get("from") or {}).get("first_name") or "alguém").strip()
     if acao == "recusar":
         recusar(cad_id)
         return f"❌ Recusado por {quem}"
     if aprovar(cad_id):
         return f"✅ Aprovado por {quem}: já pode entrar"
-    return f"⚠️ Aprovado por {quem}, mas o facial está fora do ar; o sistema tenta de novo sozinho"
+    erro = db().execute("SELECT erro FROM cadastros WHERE id=?", (cad_id,)).fetchone()["erro"] or ""
+    return (f"⚠️ Aprovado por {quem}, mas o facial não aceitou ainda; o sistema tenta de novo a cada minuto."
+            f"\nMotivo: {erro[:300]}")
 
 
 def _tg(metodo, **dados):
@@ -516,9 +520,10 @@ def ouvir_botoes():
                 cb = u.get("callback_query")
                 if not cb:
                     continue
+                # responde na hora (o envio ao facial pode levar até ~20 s e o Telegram desiste antes)
+                _tg("answerCallbackQuery", callback_query_id=cb["id"], text="Processando...")
                 with app.app_context():
                     resposta = tratar_botao(cb)
-                _tg("answerCallbackQuery", callback_query_id=cb["id"], text=resposta[:190])
                 m = cb.get("message") or {}
                 if m.get("chat") and not resposta.startswith(("Conversa", "Botão")):
                     legenda = (m.get("caption") or m.get("text") or "") + "\n\n" + resposta
