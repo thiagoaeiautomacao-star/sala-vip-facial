@@ -178,7 +178,7 @@ def test_aprovar_pelo_telegram(monkeypatch, limpo):
     novo = cadastrar(novo_celular(), codigo=A.codigo_qr())
     with A.app.app_context():
         assert A.tratar_botao(_clique(novo["id"])).startswith("✅")
-        assert "já está" in A.tratar_botao(_clique(novo["id"]))  # segundo clique não faz nada
+        assert "já aprovado" in A.tratar_botao(_clique(novo["id"]))  # segundo clique não faz nada
     assert limpo.usuarios == {A.facial_id(novo["id"])}
     assert A.facial_id(antigo["id"]) not in limpo.usuarios
 
@@ -199,3 +199,13 @@ def test_botao_de_outra_conversa_ignorado(monkeypatch, limpo):
         assert A.tratar_botao(_clique(r["id"], chat="999")) == "Conversa não autorizada."
         assert A.tratar_botao({**_clique(r["id"]), "data": "abrir:1"}) == "Botão inválido."
     assert not limpo.usuarios
+
+
+def test_aprovar_pelo_telegram_com_facial_fora_mostra_motivo(monkeypatch, limpo):
+    monkeypatch.setattr(A, "TELEGRAM_CHAT_ID", "555")
+    r = cadastrar(novo_celular())
+    limpo.fora_do_ar = True
+    with A.app.app_context():
+        resp = A.tratar_botao(_clique(r["id"]))
+        assert resp.startswith("⚠️") and "facial fora do ar" in resp
+        assert "aguardando o facial" in A.tratar_botao(_clique(r["id"]))
