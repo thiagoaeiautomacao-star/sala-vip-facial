@@ -9,6 +9,7 @@ import csv
 import hashlib
 import hmac
 import io
+import json
 import secrets
 from urllib.parse import urlsplit
 import zipfile
@@ -60,6 +61,7 @@ TELEGRAM_TOKEN = env("TELEGRAM_TOKEN", "")
 TELEGRAM_CHAT_ID = env("TELEGRAM_CHAT_ID", "")
 TELEGRAM_CADASTROS = env("TELEGRAM_CADASTROS", "1") == "1"  # avisa cada cadastro novo (com a selfie)
 TELEGRAM_NEGADOS = env("TELEGRAM_NEGADOS", "0") == "1"  # avisa também tentativas negadas
+TELEGRAM_BOTOES = env("TELEGRAM_BOTOES", "1") == "1"  # botões Aprovar/Recusar na mensagem de cadastro pendente
 BACKUP_HORA = int(env("BACKUP_HORA", "23"))  # hora (Brasília) do backup diário no Telegram; -1 desliga
 FUSO = ZoneInfo(env("FUSO", "America/Sao_Paulo"))
 ID_BASE = int(env("ID_BASE", "90000"))  # IDs no facial: 90001, 90002... (não colide com outros cadastros)
@@ -257,17 +259,22 @@ def manutencao():
 
 
 # ---------------- Telegram ----------------
-def telegram(texto, foto=None):
-    """Manda mensagem (e foto opcional) para o grupo/conversa do Telegram. Nunca levanta erro."""
+def telegram(texto, foto=None, botoes=None):
+    """Manda mensagem (e foto opcional) para o grupo/conversa do Telegram. Nunca levanta erro.
+    botoes: lista de (texto, dado) que viram botões embaixo da mensagem."""
     if not (TELEGRAM_TOKEN and TELEGRAM_CHAT_ID):
         return False
     base = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}"
+    extra = {}
+    if botoes:
+        extra["reply_markup"] = json.dumps({"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in botoes]]})
     try:
         if foto:
-            r = requests.post(f"{base}/sendPhoto", data={"chat_id": TELEGRAM_CHAT_ID, "caption": texto},
+            r = requests.post(f"{base}/sendPhoto", data={"chat_id": TELEGRAM_CHAT_ID, "caption": texto, **extra},
                               files={"photo": ("foto.jpg", foto, "image/jpeg")}, timeout=20)
         else:
-            r = requests.post(f"{base}/sendMessage", data={"chat_id": TELEGRAM_CHAT_ID, "text": texto}, timeout=20)
+            r = requests.post(f"{base}/sendMessage", data={"chat_id": TELEGRAM_CHAT_ID, "text": texto, **extra},
+                              timeout=20)
         if not r.ok:
             app.logger.warning("telegram: %s %s", r.status_code, r.text[:200])
         return r.ok
@@ -445,6 +452,85 @@ def substituir_anteriores(cad_id, telefone, documento):
         remover(r["id"], "substituido")
 
 
+def aprovar(cad_id):
+    """Aprovação manual (painel ou Telegram): o cadastro novo substitui o antigo da mesma pessoa."""
+    row = db().execute("SELECT telefone, documento FROM cadastros WHERE id=?", (cad_id,)).fetchone()
+    if not row:
+        return False
+    substituir_anteriores(cad_id, row["telefone"], row["documento"])
+    return ativar(cad_id)
+
+
+def recusar(cad_id):
+    db().execute("UPDATE cadastros SET status='recusado', atualizado_em=? WHERE id=?", (agora().isoformat(), cad_id))
+    db().commit()
+
+
+# ---------------- botões Aprovar/Recusar no Telegram ----------------
+def tratar_botao(cb):
+    """Trata um clique em botão do Telegram (callback_query). Só aceita cliques vindos
+    da conversa configurada em TELEGRAM_CHAT_ID e só mexe em cadastros pendentes.
+    Devolve o texto mostrado para quem clicou."""
+    msg = cb.get("message") or {}
+    if str((msg.get("chat") or {}).get("id")) != str(TELEGRAM_CHAT_ID):
+        return "Conversa não autorizada."
+    try:
+        acao, cad = (cb.get("data") or "").split(":", 1)
+        cad_id = int(cad)
+    except ValueError:
+        return "Botão inválido."
+    if acao not in ("aprovar", "recusar"):
+        return "Botão inválido."
+    row = db().execute("SELECT nome, status FROM cadastros WHERE id=?", (cad_id,)).fetchone()
+    if not row:
+        return "Cadastro não encontrado."
+    if row["status"] != "pendente":
+        return f"Esse cadastro já está: {row['status']}."
+    quem = ((cb.get("from") or {}).get("first_name") or "alguém").strip()
+    if acao == "recusar":
+        recusar(cad_id)
+        return f"❌ Recusado por {quem}"
+    if aprovar(cad_id):
+        return f"✅ Aprovado por {quem}: já pode entrar"
+    return f"⚠️ Aprovado por {quem}, mas o facial está fora do ar; o sistema tenta de novo sozinho"
+
+
+def _tg(metodo, **dados):
+    return requests.post(f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/{metodo}", data=dados, timeout=35)
+
+
+def ouvir_botoes():
+    """Fica escutando os cliques nos botões do Telegram (long polling, sem abrir porta no servidor)."""
+    offset = None
+    while True:
+        try:
+            params = {"timeout": 25, "allowed_updates": json.dumps(["callback_query"])}
+            if offset is not None:
+                params["offset"] = offset
+            r = requests.get(f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getUpdates", params=params, timeout=35)
+            if not r.ok:
+                time.sleep(15)
+                continue
+            for u in r.json().get("result", []):
+                offset = u["update_id"] + 1
+                cb = u.get("callback_query")
+                if not cb:
+                    continue
+                with app.app_context():
+                    resposta = tratar_botao(cb)
+                _tg("answerCallbackQuery", callback_query_id=cb["id"], text=resposta[:190])
+                m = cb.get("message") or {}
+                if m.get("chat") and not resposta.startswith(("Conversa", "Botão")):
+                    legenda = (m.get("caption") or m.get("text") or "") + "\n\n" + resposta
+                    metodo = "editMessageCaption" if m.get("caption") is not None else "editMessageText"
+                    campo = "caption" if metodo == "editMessageCaption" else "text"
+                    _tg(metodo, chat_id=m["chat"]["id"], message_id=m["message_id"], **{campo: legenda[:1000]},
+                        reply_markup=json.dumps({"inline_keyboard": []}))
+        except Exception as e:  # nunca derrubar a thread
+            app.logger.warning("botoes telegram: %s", e)
+            time.sleep(15)
+
+
 # ---------------- proteção do cadastro ----------------
 def codigo_qr(janela=None):
     """Código que vai no QR da tela da porta; troca a cada CODIGO_MINUTOS."""
@@ -603,8 +689,9 @@ def api_cadastro():
         if AUTO_APROVAR:  # quem conta com tudo automático precisa saber que tem alguém esperando
             threading.Thread(
                 target=telegram,
-                args=(f"⏳ Cadastro aguardando aprovação no painel da {NOME_LOCAL}\n👤 {nome}\n📱 {telefone or '-'}"
-                      f"\n❓ {motivo}", jpeg),
+                args=(f"⏳ Cadastro aguardando aprovação na {NOME_LOCAL}\n👤 {nome}\n📱 {telefone or '-'}"
+                      f"\n❓ {motivo}", jpeg,
+                      [("✅ Aprovar", f"aprovar:{cad_id}"), ("❌ Recusar", f"recusar:{cad_id}")] if TELEGRAM_BOTOES else None),
                 daemon=True,
             ).start()
     return jsonify(ok=True, id=cad_id, status="pendente", msg="Cadastro enviado! Aguarde a liberação.")
@@ -647,14 +734,12 @@ def admin_foto(cad_id):
 @app.post("/admin/<int:cad_id>/<acao>")
 @admin_required
 def admin_acao(cad_id, acao):
-    if acao in ("aprovar", "reenviar"):
-        row = db().execute("SELECT telefone, documento FROM cadastros WHERE id=?", (cad_id,)).fetchone()
-        if acao == "aprovar" and row:  # a recepção conferiu: o cadastro novo substitui o antigo da mesma pessoa
-            substituir_anteriores(cad_id, row["telefone"], row["documento"])
+    if acao == "aprovar":
+        aprovar(cad_id)
+    elif acao == "reenviar":
         ativar(cad_id)
     elif acao == "recusar":
-        db().execute("UPDATE cadastros SET status='recusado', atualizado_em=? WHERE id=?", (agora().isoformat(), cad_id))
-        db().commit()
+        recusar(cad_id)
     elif acao == "revogar":
         if not remover(cad_id, "revogado"):
             row = db().execute("SELECT nome FROM cadastros WHERE id=?", (cad_id,)).fetchone()
@@ -781,6 +866,8 @@ if env("SALAVIP_SEM_THREADS", "0") != "1":  # nos testes automáticos não sobe 
     threading.Thread(target=manutencao, daemon=True).start()
     threading.Thread(target=coletor, daemon=True).start()
     threading.Thread(target=agendador_backup, daemon=True).start()
+    if TELEGRAM_BOTOES and TELEGRAM_TOKEN and TELEGRAM_CHAT_ID:
+        threading.Thread(target=ouvir_botoes, daemon=True).start()
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(env("PORT", "8080")))
