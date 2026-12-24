@@ -319,7 +319,8 @@ def ler_foto(cad_id):
 
 
 # ---------------- registro de entradas (backup de quem entrou) ----------------
-METODOS = {"15": "rosto", "1": "cartão", "0": "senha", "4": "digital", "21": "QR code", "41": "abertura remota"}
+METODOS = {"15": "rosto", "1": "cartão", "0": "senha", "4": "digital", "21": "QR code", "41": "abertura remota", "5": "botão de saída"}
+TELEGRAM_BOTAO_SAIDA = env("TELEGRAM_BOTAO_SAIDA", "0") == "1"  # avisa também quem sai pelo botão (padrão: não avisa)
 
 
 def coletar_entradas():
@@ -363,7 +364,9 @@ def coletar_entradas():
                 (rec_no, epoch, quando, uid, nome, cad_id, liberado, METODOS.get(r.get("Method", ""), r.get("Method", "")),
                  repr(r)[:1000]),
             )
-            if not pelo_painel:  # aberturas pelo painel já foram avisadas na hora do clique
+            saida_botao = liberado and not uid and r.get("Method", "") == "5"
+            if not pelo_painel and not (saida_botao and not TELEGRAM_BOTAO_SAIDA):
+                # aberturas pelo painel já foram avisadas na hora do clique; saída pelo botão só fica no histórico
                 novos.append((quando, uid, nome, cad_id, liberado))
         con.execute("INSERT OR IGNORE INTO meta (k, v) VALUES ('coletor_ok', ?)", (agora().isoformat(),))
         con.commit()

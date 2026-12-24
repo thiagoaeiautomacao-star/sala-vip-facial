@@ -269,3 +269,29 @@ def test_backup_sem_senha_sem_fotos_nem_cpf(monkeypatch):
     arqs = _arquivos_backup(A.montar_backup()[0])
     assert set(arqs) == {"cadastros.csv", "entradas.csv"}
     assert b"99988877766" not in arqs["cadastros.csv"] and b"documento" not in arqs["cadastros.csv"]
+
+
+def test_saida_pelo_botao_nao_avisa_no_telegram(monkeypatch):
+    """Botão de saída (Method 5) só fica no histórico; rosto e porta aberta sem rosto de outro jeito continuam avisando."""
+    import time as _t
+    agora_ = int(_t.time())
+    regs = [
+        {"RecNo": "9001", "CreateTime": str(agora_ - 1000), "UserID": "", "Status": "1", "Method": "5"},
+        {"RecNo": "9002", "CreateTime": str(agora_ - 990), "UserID": "", "Status": "1", "Method": "41"},
+    ]
+
+    class F:
+        def access_records(self, *_):
+            return regs
+
+    enviados = []
+    monkeypatch.setattr(A, "facial", F())
+    monkeypatch.setattr(A, "telegram", lambda txt, *a, **k: enviados.append(txt))
+    import sqlite3
+    with sqlite3.connect(A.DB_PATH) as con:
+        con.execute("INSERT OR IGNORE INTO meta (k, v) VALUES ('coletor_ok', 'x')")
+    A.coletar_entradas()
+    with sqlite3.connect(A.DB_PATH) as con:
+        metodos = {r[0]: r[1] for r in con.execute("SELECT rec_no, metodo FROM entradas WHERE rec_no IN (9001, 9002)")}
+    assert metodos == {9001: "botão de saída", 9002: "abertura remota"}
+    assert len(enviados) == 1 and "sem rosto" in enviados[0]
