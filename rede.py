@@ -187,6 +187,10 @@ class Rede:
             if con.execute("SELECT 1 FROM entradas_rede WHERE leitor=? AND epoch=? AND pessoa=?",
                            (x.id, epoch, pessoa)).fetchone():
                 continue
+            # o aparelho às vezes registra o mesmo rosto 2x em poucos segundos: conta como uma só passagem
+            if con.execute("SELECT 1 FROM entradas_rede WHERE leitor=? AND pessoa=? AND ABS(epoch-?)<=90",
+                           (x.id, pessoa, epoch)).fetchone():
+                continue
             cust = r.get("CustomizeID")
             cad_id = int(cust) - base if isinstance(cust, int) and cust > base else None
             nome = (r.get("Name") or "").strip()

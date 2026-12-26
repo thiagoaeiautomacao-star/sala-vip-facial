@@ -282,6 +282,15 @@ def test_acesso_negado_fica_no_historico_mas_nao_vai_ao_telegram(portas, monkeyp
     enviados = []
     monkeypatch.setattr(A, "telegram", lambda *a, **k: enviados.append((a, k)) or True)
     monkeypatch.setattr(A, "TELEGRAM_NEGADOS", False)
+    monkeypatch.setattr(A, "TELEGRAM_CHAT_U1", "-100123")  # grupo da Unidade 1 configurado
     A.aviso_rede(A.rede.leitor("f"), datetime.now(A.FUSO), "Estranho", 0, None)
     A.aviso_rede(A.rede.leitor("f"), datetime.now(A.FUSO), "Maria", 1, 95.0)
     assert len(enviados) == 1 and "Entrou" in enviados[0][0][0]
+
+
+def test_sem_grupo_da_unidade1_nao_manda_para_o_da_unidade2(portas, monkeypatch):
+    enviados = []
+    monkeypatch.setattr(A, "telegram", lambda *a, **k: enviados.append((a, k)) or True)
+    monkeypatch.setattr(A, "TELEGRAM_CHAT_U1", "")  # sem grupo próprio
+    A.aviso_rede(A.rede.leitor("f"), datetime.now(A.FUSO), "Maria", 1, 95.0)
+    assert enviados == []  # não cai no grupo da Unidade 2

@@ -496,6 +496,8 @@ def coletor():
 
 def aviso_rede(leitor, quando_dt, nome, liberado, similaridade):
     """Avisa, no grupo da Unidade 1, quem passou num facial de lá (Sala VIP ou banheiro)."""
+    if not TELEGRAM_CHAT_U1:  # sem grupo próprio configurado, só fica no histórico (não vai para o da Unidade 2)
+        return
     hora = quando_dt.strftime("%d/%m %H:%M")
     quem = nome or ("rosto reconhecido" if liberado else "rosto não reconhecido")
     if liberado:
