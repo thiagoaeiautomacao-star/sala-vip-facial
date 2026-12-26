@@ -30,7 +30,8 @@ class Aparelho:
                     return self.responde(401, {"operator": "authentication", "info": {"Result": "Fail"}})
                 assert self.path == "/action/" + b["operator"]
                 ok, info = ap.tratar(b["operator"], b["info"], b)
-                self.responde(200, {"operator": b["operator"], "code": 200 if ok else 400,
+                # o Avicam da Unidade 1 responde sem o campo "code"
+                self.responde(200, {"operator": b["operator"],
                                     "info": info if ok else {"Result": "Fail", "Detail": info}})
 
             def responde(self, st, d):

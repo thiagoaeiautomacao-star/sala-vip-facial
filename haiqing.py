@@ -1,7 +1,7 @@
 """Cliente HTTP para faciais Haiqing/HQVT (vendidos com várias marcas; o servidor web se identifica como "FaceGate").
 
 Protocolo: POST http://IP/action/<Operação>, Basic auth, JSON {"operator": <Operação>, "info": {"DeviceID": ..., ...}}.
-A resposta traz "code" (200 = certo) e info.Result / info.Detail.
+A resposta traz info.Result ("Ok"/"Fail") e info.Detail; "code" só vem em alguns firmwares (no Avicam RF-2002F5S não vem).
 """
 import base64
 
@@ -34,7 +34,7 @@ class HaiqingFacial:
             raise HaiqingError(f"Facial respondeu {r.status_code}")
         try:
             resp = r.json()
-            codigo = int(resp.get("code", 0))
+            codigo = int(resp.get("code", 200))
         except (ValueError, TypeError, AttributeError) as e:
             raise HaiqingError("Resposta do facial fora do esperado") from e
         dados = resp.get("info")
@@ -45,7 +45,7 @@ class HaiqingFacial:
     def _motivo(resp):
         dados = resp.get("info")
         detalhe = dados.get("Detail") if isinstance(dados, dict) else None
-        return str(detalhe or f"código {resp.get('code')}")[:200]
+        return str(detalhe or f"código {resp.get('code', '?')}")[:200]
 
     def _com_id(self, **campos):
         if self.device_id is None:
@@ -64,7 +64,8 @@ class HaiqingFacial:
     def existe(self, user_id):
         """True se o ID está cadastrado no aparelho."""
         ok, resp = self._pedir("SearchPerson", self._com_id(SearchType=0, SearchID=str(user_id), Picture=0))
-        return ok and bool(resp.get("info"))
+        achado = resp.get("info")
+        return ok and isinstance(achado, dict) and str(achado.get("CustomizeID", user_id)) == str(user_id)
 
     def enroll(self, user_id, name, jpeg_bytes):
         pessoa = self._com_id(IdType=0, CustomizeID=int(user_id), PersonUUID=str(user_id), PersonType=0,
