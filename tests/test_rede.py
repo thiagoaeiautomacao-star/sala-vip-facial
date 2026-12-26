@@ -294,3 +294,21 @@ def test_sem_grupo_da_unidade1_nao_manda_para_o_da_unidade2(portas, monkeypatch)
     monkeypatch.setattr(A, "TELEGRAM_CHAT_U1", "")  # sem grupo próprio
     A.aviso_rede(A.rede.leitor("f"), datetime.now(A.FUSO), "Maria", 1, 95.0)
     assert enviados == []  # não cai no grupo da Unidade 2
+
+
+def test_facial_so_leitura_nao_recebe_cadastro_mas_tira_revogado(portas):
+    antigo = novo("M", "1")
+    A.rede.sincronizar()
+    fid = A.facial_id(antigo["id"])
+    assert fid in ids(portas["entrada"])
+    for x in A.rede.leitores:
+        x.recebe = False
+    html = A.app.test_client().get("/cadastro?c=" + A.codigo_qr()).get_data(as_text=True)
+    assert 'name="banheiro"' not in html and 'name="rede"' not in html
+    outro = novo("M", "2")
+    A.rede.sincronizar()
+    assert ids(portas["entrada"]) == {fid} and A.facial_id(outro["id"]) not in ids(portas["m"])
+    with A.conectar() as con:
+        con.execute("UPDATE cadastros SET status='revogado' WHERE id=?", (antigo["id"],))
+    A.rede.sincronizar()
+    assert ids(portas["entrada"]) == set()

@@ -700,8 +700,8 @@ def cadastro():
     bloqueado = CADASTRO_SEM_CODIGO == "bloquear" and not codigo_valido(codigo)
     resp = Response(render_template("cadastro.html", local=NOME_LOCAL, tem_logo=bool(logo_arquivo()),
                                     codigo=codigo, bloqueado=bloqueado,
-                                    na_rede=bool(rede.leitores),
-                                    portas=[x.nome for x in rede.leitores if not x.banheiro], pedir_banheiro=rede.tem_banheiro))
+                                    na_rede=rede.recebe_cadastros,
+                                    portas=[x.nome for x in rede.leitores if x.recebe and not x.banheiro], pedir_banheiro=rede.tem_banheiro))
     if not request.cookies.get(COOKIE_DISP):
         # identifica este celular: o recadastro só substitui a foto antiga se vier do mesmo aparelho
         resp.set_cookie(COOKIE_DISP, secrets.token_hex(16), max_age=5 * 365 * 86400, httponly=True,
@@ -717,7 +717,7 @@ def api_cadastro():
     consentimento = request.form.get("consentimento") == "1"
     banheiro = request.form.get("banheiro") or None
     # a página avisa que o cadastro também vale nas outras portas; página antiga aberta no celular não avisava
-    na_rede = 1 if rede.leitores and request.form.get("rede") == "1" else 0
+    na_rede = 1 if rede.recebe_cadastros and request.form.get("rede") == "1" else 0
     foto = request.files.get("foto")
     dispositivo = (request.cookies.get(COOKIE_DISP) or "")[:64]
     com_codigo = codigo_valido(request.form.get("c", ""))

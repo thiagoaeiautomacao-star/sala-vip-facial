@@ -50,6 +50,7 @@ class Leitor:
         self.banheiro = cfg.get("banheiro") or None  # M, F ou None (porta comum: todos entram)
         if self.banheiro not in (None, *BANHEIROS):
             raise ValueError(f"leitor {self.id}: banheiro deve ser M, F ou vazio")
+        self.recebe = cfg.get("cadastros", True) is not False  # false = só lê as entradas, não manda cadastro novo
         self.id_base = cfg.get("id_base")  # None = mesma base da Sala VIP
         self.facial = HaiqingFacial(cfg["host"], cfg.get("usuario", "admin"), cfg.get("senha", ""), cfg.get("device_id"))
 
@@ -74,7 +75,11 @@ class Rede:
 
     @property
     def tem_banheiro(self):
-        return any(x.banheiro for x in self.leitores)
+        return any(x.banheiro and x.recebe for x in self.leitores)
+
+    @property
+    def recebe_cadastros(self):
+        return any(x.recebe for x in self.leitores)
 
     def leitor(self, id_):
         return next((x for x in self.leitores if x.id == id_), None)
@@ -131,6 +136,8 @@ class Rede:
                     continue
             con.execute("DELETE FROM envios WHERE leitor=? AND cad_id=?", (x.id, cad_id))
             con.commit()
+        if not x.recebe:  # só leitura: quem já foi enviado fica (e sai se for revogado), mas ninguém novo entra
+            return
         for cad_id, nome in devem.items():
             e = envios.get(cad_id)
             if e and ((e["no_facial"] and not e["erro"]) or e["proxima"] > agora):
