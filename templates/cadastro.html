@@ -52,11 +52,12 @@
 
     {% if na_rede %}<input type="hidden" name="rede" value="1">{% endif %}
     {% if pedir_banheiro %}
-    <label>Qual banheiro você vai usar?</label>
+    <label>Você é:</label>
     <div class="opc">
-      <label><input type="radio" name="banheiro" value="M" required> Masculino</label>
-      <label><input type="radio" name="banheiro" value="F"> Feminino</label>
+      <label><input type="radio" name="banheiro" value="M" required> Homem</label>
+      <label><input type="radio" name="banheiro" value="F"> Mulher</label>
     </div>
+    <div class="dica">Homem: Sala VIP e banheiro masculino. Mulher: Sala VIP e banheiro feminino.</div>
     {% endif %}
 
     <div class="foto">
@@ -68,7 +69,7 @@
 
     <label class="chk">
       <input type="checkbox" name="consentimento" value="1" required>
-      <span>Autorizo o uso da minha foto exclusivamente para liberar meu acesso à {{ local }}{% for p in portas %}, à {{ p }}{% endfor %}{% if pedir_banheiro %} e ao banheiro escolhido{% endif %}, conforme a LGPD. Posso pedir a exclusão a qualquer momento.</span>
+      <span>Autorizo o uso da minha foto exclusivamente para liberar meu acesso à {{ local }}{% for p in portas %}, à {{ p }}{% endfor %}{% if pedir_banheiro %} e ao banheiro masculino ou feminino, conforme a opção acima{% endif %}, conforme a LGPD. Posso pedir a exclusão a qualquer momento.</span>
     </label>
 
     <button class="btn btn-pri" id="enviar" type="submit">Enviar cadastro</button>

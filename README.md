@@ -58,7 +58,7 @@ Rodar o comando do passo 1 de novo atualiza o sistema sem perder cadastros.
 O mesmo cadastro pode valer em faciais **Haiqing/HQVT** ("FaceGate") de outras portas:
 
 1. Copie `leitores.exemplo.json` para `/opt/salavip/leitores.json`, preencha IP e senha de cada facial, `chmod 600` e `systemctl restart salavip`. Sem esse arquivo, nada muda.
-2. O cadastro passa a perguntar o banheiro. `"banheiro": "M"` ou `"F"` no leitor = só entra quem escolheu aquele; sem `banheiro` = entram todos.
+2. O cadastro passa a perguntar "Homem" ou "Mulher" e libera a Sala VIP e o banheiro correspondente. `"banheiro": "M"` ou `"F"` no leitor = só entra homem (M) ou mulher (F); sem `banheiro` = entram todos.
 3. Quem já estava cadastrado **não** vai sozinho para as outras portas (a autorização dele era só para a Sala VIP): faz o cadastro de novo no mesmo celular, ou é liberado no `/admin`.
 4. Revogou, saiu de todas as portas. Facial fora do ar é acertado sozinho quando voltar.
 

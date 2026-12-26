@@ -712,7 +712,7 @@ def api_cadastro():
     if not consentimento:
         return jsonify(ok=False, erro="É preciso aceitar o uso da imagem para o acesso."), 400
     if banheiro not in (None, *rede_mod.BANHEIROS) or (na_rede and rede.tem_banheiro and not banheiro):
-        return jsonify(ok=False, erro="Escolha o banheiro: masculino ou feminino."), 400
+        return jsonify(ok=False, erro="Marque se você é homem ou mulher."), 400
     if not foto:
         return jsonify(ok=False, erro="Tire uma foto do seu rosto."), 400
     try:

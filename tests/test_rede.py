@@ -104,7 +104,7 @@ def test_cadastro_vai_para_entrada_e_so_o_banheiro_certo(portas):
 
 
 def test_banheiro_obrigatorio_e_valido(portas):
-    assert "banheiro" in novo(None, "1")["erro"] and "banheiro" in novo("X", "1")["erro"]
+    assert "homem ou mulher" in novo(None, "1")["erro"] and "homem ou mulher" in novo("X", "1")["erro"]
 
 
 def test_pagina_antiga_ou_cadastro_antigo_fica_so_na_sala_vip(portas, limpo):  # noqa: F811
