@@ -28,6 +28,8 @@ import qrcode
 from flask import Flask, Response, g, jsonify, redirect, render_template, request, url_for
 from PIL import Image, ImageOps
 
+import rede as rede_mod
+from haiqing import HaiqingError
 from intelbras import IntelbrasError, IntelbrasFacial
 
 # ---------------- configuração (variáveis de ambiente / .env) ----------------
@@ -75,6 +77,8 @@ CADASTRO_SEGREDO = env("CADASTRO_SEGREDO", "") or hashlib.sha256(("salavip-qr:" 
 # cadastro sem o código da tela (QR impresso, link repassado): aprovacao | bloquear | liberar
 CADASTRO_SEM_CODIGO = env("CADASTRO_SEM_CODIGO", "aprovacao").strip().lower()
 TELA_CHAVE = env("TELA_CHAVE", "")  # chave da tela da porta: /tela-qr?chave=...; vazio = pede senha do painel
+# faciais de outras portas (Sala VIP e banheiros da Unidade 1); sem o arquivo, nada muda
+LEITORES_ARQUIVO = env("LEITORES_ARQUIVO", os.path.join(os.path.dirname(os.path.abspath(__file__)), "leitores.json"))
 CADASTRO_LIMITE_HORA = int(env("CADASTRO_LIMITE_HORA", "5"))  # cadastros por IP por hora; 0 = sem limite
 
 os.makedirs(FOTOS_DIR, exist_ok=True)
@@ -134,13 +138,21 @@ def close_db(_):
 
 
 with sqlite3.connect(DB_PATH) as c:
-    c.executescript(SCHEMA)
+    c.executescript(SCHEMA + rede_mod.SCHEMA)
     # colunas novas em bancos já existentes
-    for coluna in ("dispositivo TEXT", "remover_pendente INTEGER NOT NULL DEFAULT 0"):
+    # liberado_rede: só quem se cadastrou já sabendo das outras portas (ou foi liberado no painel) vai para elas
+    for coluna in ("dispositivo TEXT", "remover_pendente INTEGER NOT NULL DEFAULT 0", "banheiro TEXT",
+                   "liberado_rede INTEGER NOT NULL DEFAULT 0"):
         try:
             c.execute(f"ALTER TABLE cadastros ADD COLUMN {coluna}")
         except sqlite3.OperationalError:
             pass  # já existe
+
+
+def conectar():
+    con = sqlite3.connect(DB_PATH, timeout=15)
+    con.row_factory = sqlite3.Row
+    return con
 
 
 def agora():
@@ -153,6 +165,9 @@ def facial_id(cad_id):
 
 def foto_path(cad_id):
     return os.path.join(FOTOS_DIR, f"{cad_id}.jpg")
+
+
+rede = rede_mod.Rede(rede_mod.carregar(LEITORES_ARQUIVO), conectar, foto_path, ID_BASE, app.logger)
 
 
 # ---------------- foto ----------------
@@ -204,6 +219,7 @@ def ativar(cad_id):
         )
         ok = False
     db().commit()
+    rede.avisar()
     return ok
 
 
@@ -220,6 +236,7 @@ def remover(cad_id, novo_status):
         (novo_status, erro, pendente, agora().isoformat(), cad_id),
     )
     db().commit()
+    rede.avisar()
     return not pendente
 
 
@@ -233,7 +250,8 @@ def apagar_dados_antigos():
     n = 0
     for r in db().execute(
         "SELECT id FROM cadastros WHERE status IN ('revogado','recusado','substituido','expirado') "
-        "AND remover_pendente=0 AND atualizado_em < ?", (limite,)
+        "AND remover_pendente=0 AND atualizado_em < ? "
+        "AND id NOT IN (SELECT cad_id FROM envios WHERE no_facial=1)", (limite,)
     ).fetchall():
         try:
             os.remove(foto_path(r["id"]))
@@ -410,7 +428,7 @@ def montar_backup():
         for tabela, nome in (("cadastros", "cadastros.csv"), ("entradas", "entradas.csv")):
             cur = con.execute(f"SELECT * FROM {tabela}")
             cols = [d[0] for d in cur.description]
-            tirar = set() if completo else {i for i, c in enumerate(cols) if c in ("documento", "dispositivo", "bruto")}
+            tirar = set() if completo else {i for i, c in enumerate(cols) if c in ("documento", "dispositivo", "bruto", "banheiro")}
             t = io.StringIO()
             w = csv.writer(t, delimiter=";")
             w.writerow([c for i, c in enumerate(cols) if i not in tirar])
@@ -663,7 +681,9 @@ def cadastro():
     codigo = request.args.get("c", "")
     bloqueado = CADASTRO_SEM_CODIGO == "bloquear" and not codigo_valido(codigo)
     resp = Response(render_template("cadastro.html", local=NOME_LOCAL, tem_logo=bool(logo_arquivo()),
-                                    codigo=codigo, bloqueado=bloqueado))
+                                    codigo=codigo, bloqueado=bloqueado,
+                                    na_rede=bool(rede.leitores),
+                                    portas=[x.nome for x in rede.leitores if not x.banheiro], pedir_banheiro=rede.tem_banheiro))
     if not request.cookies.get(COOKIE_DISP):
         # identifica este celular: o recadastro só substitui a foto antiga se vier do mesmo aparelho
         resp.set_cookie(COOKIE_DISP, secrets.token_hex(16), max_age=5 * 365 * 86400, httponly=True,
@@ -677,6 +697,9 @@ def api_cadastro():
     telefone = (request.form.get("telefone") or "").strip()[:30]
     documento = (request.form.get("documento") or "").strip()[:30]
     consentimento = request.form.get("consentimento") == "1"
+    banheiro = request.form.get("banheiro") or None
+    # a página avisa que o cadastro também vale nas outras portas; página antiga aberta no celular não avisava
+    na_rede = 1 if rede.leitores and request.form.get("rede") == "1" else 0
     foto = request.files.get("foto")
     dispositivo = (request.cookies.get(COOKIE_DISP) or "")[:64]
     com_codigo = codigo_valido(request.form.get("c", ""))
@@ -688,6 +711,8 @@ def api_cadastro():
         return jsonify(ok=False, erro="Informe seu nome completo."), 400
     if not consentimento:
         return jsonify(ok=False, erro="É preciso aceitar o uso da imagem para o acesso."), 400
+    if banheiro not in (None, *rede_mod.BANHEIROS) or (na_rede and rede.tem_banheiro and not banheiro):
+        return jsonify(ok=False, erro="Escolha o banheiro: masculino ou feminino."), 400
     if not foto:
         return jsonify(ok=False, erro="Tire uma foto do seu rosto."), 400
     try:
@@ -697,8 +722,9 @@ def api_cadastro():
 
     ts = agora().isoformat()
     cur = db().execute(
-        "INSERT INTO cadastros (nome, telefone, documento, dispositivo, criado_em, atualizado_em) VALUES (?,?,?,?,?,?)",
-        (nome, telefone, documento, dispositivo, ts, ts),
+        "INSERT INTO cadastros (nome, telefone, documento, dispositivo, banheiro, liberado_rede, criado_em, atualizado_em) "
+        "VALUES (?,?,?,?,?,?,?,?)",
+        (nome, telefone, documento, dispositivo, banheiro, na_rede, ts, ts),
     )
     cad_id = cur.lastrowid
     db().commit()
@@ -764,8 +790,13 @@ def admin_required(fn):
 @admin_required
 def admin():
     rows = db().execute("SELECT * FROM cadastros ORDER BY id DESC LIMIT 300").fetchall()
+    envios = {}
+    for e in db().execute("SELECT * FROM envios"):
+        x = rede.leitor(e["leitor"])
+        if x:
+            envios.setdefault(e["cad_id"], []).append({"nome": x.nome, "erro": e["erro"]})
     return render_template(
-        "admin.html", rows=rows, local=NOME_LOCAL, auto=AUTO_APROVAR, validade=VALIDADE_HORAS, facial_host=FACIAL_HOST, tem_logo=bool(logo_arquivo())
+        "admin.html", leitores=rede.leitores, envios=envios, banheiros=rede_mod.BANHEIROS, rows=rows, local=NOME_LOCAL, auto=AUTO_APROVAR, validade=VALIDADE_HORAS, facial_host=FACIAL_HOST, tem_logo=bool(logo_arquivo())
     )
 
 
@@ -776,6 +807,48 @@ def admin_foto(cad_id):
     if foto is None:  # apagada pela regra de LGPD (RETER_DIAS)
         return Response(status=404)
     return Response(foto, mimetype="image/jpeg")
+
+
+@app.post("/admin/<int:cad_id>/rede")
+@admin_required
+def admin_rede(cad_id):
+    """Libera (ou tira) alguém nas outras portas e define o banheiro."""
+    banheiro = request.form.get("banheiro") or None
+    if banheiro not in (None, *rede_mod.BANHEIROS):
+        return Response("Banheiro inválido.", 400)
+    db().execute("UPDATE cadastros SET liberado_rede=?, banheiro=? WHERE id=?",
+                 (1 if request.form.get("liberado") == "1" else 0, banheiro, cad_id))
+    db().commit()
+    rede.avisar()
+    return redirect(url_for("admin"))
+
+
+@app.post("/admin/leitor/<leitor>/abrir")
+@admin_required
+def admin_leitor_abrir(leitor):
+    x = rede.leitor(leitor)
+    if not x:
+        return Response(status=404)
+    quem = (request.authorization.username or "").strip() or "sem nome"
+    try:
+        x.facial.open_door()
+    except HaiqingError as e:
+        return Response(f"Erro: {e}", 502)
+    hora = datetime.now(FUSO).strftime("%d/%m %H:%M")
+    threading.Thread(target=telegram, args=(f"🔓 {quem} abriu pelo painel: {x.nome}\n🕒 {hora}",), daemon=True).start()
+    return redirect(url_for("admin"))
+
+
+@app.get("/admin/leitor/<leitor>/testar")
+@admin_required
+def admin_leitor_testar(leitor):
+    x = rede.leitor(leitor)
+    if not x:
+        return Response(status=404)
+    try:
+        return jsonify(ok=True, leitor=x.nome, device_id=x.facial.info().get("DeviceID"))
+    except HaiqingError as e:
+        return jsonify(ok=False, leitor=x.nome, erro=str(e)), 502
 
 
 @app.post("/admin/<int:cad_id>/<acao>")
@@ -912,6 +985,8 @@ def tela_qr():
 if env("SALAVIP_SEM_THREADS", "0") != "1":  # nos testes automáticos não sobe as rotinas de fundo
     threading.Thread(target=manutencao, daemon=True).start()
     threading.Thread(target=coletor, daemon=True).start()
+    if rede.leitores:
+        threading.Thread(target=rede.rodar, daemon=True).start()
     threading.Thread(target=agendador_backup, daemon=True).start()
     if TELEGRAM_BOTOES and TELEGRAM_TOKEN and TELEGRAM_CHAT_ID:
         threading.Thread(target=ouvir_botoes, daemon=True).start()

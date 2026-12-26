@@ -5,3 +5,4 @@ venv/
 __pycache__/
 static/logo.*
 .pytest_cache/
+leitores.json

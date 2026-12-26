@@ -1,0 +1,5 @@
+[
+  {"id": "u1-vip", "nome": "Sala VIP da Unidade 1", "host": "192.168.6.X", "usuario": "admin", "senha": "SENHA_DO_FACIAL"},
+  {"id": "u1-wc-m", "nome": "Banheiro masculino da Unidade 1", "host": "192.168.6.Y", "usuario": "admin", "senha": "SENHA_DO_FACIAL", "banheiro": "M"},
+  {"id": "u1-wc-f", "nome": "Banheiro feminino da Unidade 1", "host": "192.168.6.Z", "usuario": "admin", "senha": "SENHA_DO_FACIAL", "banheiro": "F"}
+]

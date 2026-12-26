@@ -1,0 +1,210 @@
+"""Cadastro único: Sala VIP + faciais da Unidade 1 (entrada e banheiros), com aparelhos Haiqing simulados por HTTP."""
+import base64
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+import pytest
+
+from test_seguranca import A, ADMIN, cadastrar, limpo, novo_celular, selfie  # noqa: F401
+import io
+import rede as R
+
+
+class Aparelho:
+    """Facial Haiqing de mentira, com senha e servidor HTTP de verdade."""
+
+    def __init__(self):
+        self.pessoas, self.fora_do_ar, self.recusar_foto, self.aberturas = {}, False, False, 0
+        ap = self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                b = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if ap.fora_do_ar:
+                    return self.responde(500, {})
+                if self.headers.get("Authorization") != "Basic " + base64.b64encode(b"admin:s3nha").decode():
+                    return self.responde(401, {"operator": "authentication", "info": {"Result": "Fail"}})
+                assert self.path == "/action/" + b["operator"]
+                ok, info = ap.tratar(b["operator"], b["info"], b)
+                self.responde(200, {"operator": b["operator"], "code": 200 if ok else 400,
+                                    "info": info if ok else {"Result": "Fail", "Detail": info}})
+
+            def responde(self, st, d):
+                self.send_response(st)
+                self.end_headers()
+                self.wfile.write(json.dumps(d).encode())
+
+        self.srv = HTTPServer(("127.0.0.1", 0), H)
+        self.host = "127.0.0.1:%d" % self.srv.server_port
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    def tratar(self, op, i, corpo):
+        if op == "GetSysParam":
+            return True, {"DeviceID": 77}
+        assert i["DeviceID"] == 77
+        if op in ("AddPerson", "EditPerson"):
+            if self.recusar_foto:
+                return False, "picture error"
+            if (i["CustomizeID"] in self.pessoas) != (op == "EditPerson"):
+                return False, "id error"
+            self.pessoas[i["CustomizeID"]] = base64.b64decode(corpo["picinfo"].split(",", 1)[1])
+            return True, {"Result": "Ok"}
+        if op == "DeletePerson":
+            return (True, {"Result": "Ok"}) if self.pessoas.pop(i["CustomizeID"][0], None) else (False, "not exist")
+        if op == "SearchPerson":
+            return (True, {"CustomizeID": i["SearchID"]}) if int(i["SearchID"]) in self.pessoas else (False, "not exist")
+        if op == "OpenDoor":
+            self.aberturas += 1
+            return True, {"Result": "Ok"}
+        raise AssertionError(op)
+
+
+@pytest.fixture
+def portas(monkeypatch, limpo):  # noqa: F811
+    aps = {"entrada": Aparelho(), "m": Aparelho(), "f": Aparelho()}
+    cfg = [{"id": k, "nome": k, "host": a.host, "usuario": "admin", "senha": "s3nha",
+            "banheiro": {"m": "M", "f": "F"}.get(k)} for k, a in aps.items()]
+    monkeypatch.setattr(A.rede, "leitores", [R.Leitor(c) for c in cfg])
+    with A.conectar() as con:
+        con.execute("DELETE FROM envios")
+    yield aps
+    for a in aps.values():
+        a.srv.shutdown()
+        a.srv.server_close()
+
+
+def novo(banheiro, telefone, cliente=None, **extra):
+    r = (cliente or novo_celular()).post("/api/cadastro", content_type="multipart/form-data", data={
+        "nome": "Fulano", "telefone": telefone, "consentimento": "1", "c": A.codigo_qr(), "rede": "1",
+        "foto": (io.BytesIO(selfie()), "s.jpg"), **({"banheiro": banheiro} if banheiro else {}), **extra})
+    return r.get_json()
+
+
+def painel(caminho, **dados):
+    return A.app.test_client().post(caminho, data=dados, headers={**ADMIN, "Origin": "http://localhost"})
+
+
+def ids(ap):
+    return set(ap.pessoas)
+
+
+def liberar_espera():
+    with A.conectar() as con:
+        con.execute("UPDATE envios SET proxima=0")
+
+
+def test_cadastro_vai_para_entrada_e_so_o_banheiro_certo(portas):
+    h, m = A.facial_id(novo("M", "1")["id"]), A.facial_id(novo("F", "2")["id"])
+    A.rede.sincronizar()
+    assert ids(portas["entrada"]) == {h, m} and ids(portas["m"]) == {h} and ids(portas["f"]) == {m}
+
+
+def test_banheiro_obrigatorio_e_valido(portas):
+    assert "banheiro" in novo(None, "1")["erro"] and "banheiro" in novo("X", "1")["erro"]
+
+
+def test_pagina_antiga_ou_cadastro_antigo_fica_so_na_sala_vip(portas, limpo):  # noqa: F811
+    r = cadastrar(novo_celular(), codigo=A.codigo_qr())
+    A.rede.sincronizar()
+    assert r["status"] == "ativo" and A.facial_id(r["id"]) in limpo.usuarios
+    assert not any(ids(a) for a in portas.values())
+    painel(f"/admin/{r['id']}/rede", liberado="1", banheiro="F")  # liberado à mão
+    A.rede.sincronizar()
+    assert ids(portas["entrada"]) == ids(portas["f"]) == {A.facial_id(r["id"])} and not ids(portas["m"])
+
+
+def test_pendente_nao_entra_em_nenhuma_porta(portas):
+    novo("M", "1", c="")
+    A.rede.sincronizar()
+    assert not any(ids(a) for a in portas.values())
+
+
+def test_trocar_banheiro_no_painel(portas):
+    r = novo("M", "1")
+    A.rede.sincronizar()
+    painel(f"/admin/{r['id']}/rede", liberado="1", banheiro="F")
+    A.rede.sincronizar()
+    assert not ids(portas["m"]) and ids(portas["f"]) == {A.facial_id(r["id"])}
+
+
+def test_facial_fora_do_ar_nao_atrapalha_os_outros_e_se_acerta(portas):
+    portas["entrada"].fora_do_ar = True
+    r = novo("M", "1")
+    A.rede.sincronizar()
+    assert r["status"] == "ativo" and ids(portas["m"]) and not ids(portas["entrada"])
+    portas["entrada"].fora_do_ar = False
+    liberar_espera()
+    A.rede.sincronizar()
+    assert ids(portas["entrada"]) == {A.facial_id(r["id"])}
+
+
+def test_revogado_com_facial_fora_sai_quando_voltar_e_foto_so_apaga_depois(portas):
+    r = novo("M", "1")
+    A.rede.sincronizar()
+    portas["m"].fora_do_ar = True
+    painel(f"/admin/{r['id']}/revogar")
+    A.rede.sincronizar()
+    assert not ids(portas["entrada"]) and ids(portas["m"])
+    with A.app.app_context():
+        A.db().execute("UPDATE cadastros SET atualizado_em='2000-01-01T00:00:00'")
+        A.db().commit()
+        assert A.apagar_dados_antigos() == 0
+        portas["m"].fora_do_ar = False
+        A.rede.sincronizar()
+        assert not ids(portas["m"]) and A.apagar_dados_antigos() == 1
+
+
+def test_recadastro_troca_a_foto_em_todas(portas):
+    c = novo_celular()
+    novo("M", "1", c)
+    A.rede.sincronizar()
+    b = novo("M", "1", c)
+    A.rede.sincronizar()
+    assert ids(portas["entrada"]) == ids(portas["m"]) == {A.facial_id(b["id"])}
+
+
+def test_resposta_perdida_nao_duplica_nem_esquece(portas):
+    """O aparelho gravou, mas a resposta se perdeu: atualiza em vez de falhar para sempre."""
+    r = novo("M", "1")
+    portas["m"].pessoas[A.facial_id(r["id"])] = b"velha"
+    A.rede.sincronizar()
+    assert portas["m"].pessoas[A.facial_id(r["id"])] != b"velha"
+
+
+def test_foto_recusada_espera_e_mostra_no_painel(portas):
+    portas["m"].recusar_foto = True
+    novo("M", "1")
+    A.rede.sincronizar()
+    with A.conectar() as con:
+        e = con.execute("SELECT * FROM envios WHERE leitor='m'").fetchone()
+    assert "picture error" in e["erro"] and e["proxima"] > 0
+    html = A.app.test_client().get("/admin", headers=ADMIN).get_data(as_text=True)
+    assert "picture error" in html and "s3nha" not in html
+
+
+def test_senha_errada_do_aparelho(portas):
+    A.rede.leitor("m").facial.auth = ("admin", "x")
+    assert A.app.test_client().get("/admin/leitor/m/testar", headers=ADMIN).status_code == 502
+    assert A.app.test_client().get("/admin/leitor/f/testar", headers=ADMIN).get_json()["device_id"] == 77
+
+
+def test_abrir_porta_so_pelo_painel(portas):
+    assert A.app.test_client().post("/admin/leitor/m/abrir", headers=ADMIN).status_code == 403
+    assert painel("/admin/leitor/m/abrir").status_code == 302 and portas["m"].aberturas == 1
+
+
+def test_pagina_pergunta_banheiro_so_quando_ha_leitores(portas, monkeypatch):
+    c = A.app.test_client()
+    url = "/cadastro?c=" + A.codigo_qr()
+    assert 'name="banheiro"' in c.get(url).get_data(as_text=True)
+    monkeypatch.setattr(A.rede, "leitores", [])
+    html = c.get(url).get_data(as_text=True)
+    assert 'name="banheiro"' not in html and 'name="rede"' not in html
+
+
+def test_exemplo_de_configuracao_carrega():
+    assert [x.banheiro for x in R.carregar("leitores.exemplo.json")] == [None, "M", "F"]
