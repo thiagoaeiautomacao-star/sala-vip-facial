@@ -16,6 +16,7 @@ class Aparelho:
 
     def __init__(self):
         self.pessoas, self.fora_do_ar, self.recusar_foto, self.aberturas = {}, False, False, 0
+        self.acessos = []  # registros de acesso (SearchControl)
         ap = self
 
         class H(BaseHTTPRequestHandler):
@@ -61,6 +62,11 @@ class Aparelho:
         if op == "OpenDoor":
             self.aberturas += 1
             return True, {"Result": "Ok"}
+        if op == "SearchControl":
+            dentro = [a for a in self.acessos if i["BeginTime"] <= a["Time"] <= i["EndTime"]]
+            ini, cnt = i.get("BeginNO", 0), i.get("RequestCount", 50)
+            pag = dentro[ini:ini + cnt]
+            return True, {"ControlNum": len(dentro), "TotalNum": len(pag), "SearchInfo": pag}
         raise AssertionError(op)
 
 
@@ -209,3 +215,73 @@ def test_pagina_pergunta_banheiro_so_quando_ha_leitores(portas, monkeypatch):
 
 def test_exemplo_de_configuracao_carrega():
     assert [x.banheiro for x in R.carregar("leitores.exemplo.json")] == [None, "M", "F"]
+
+
+# ---------- histórico / avisos das entradas da Unidade 1 ----------
+from datetime import datetime, timedelta  # noqa: E402
+
+
+def _acesso(ap, quando=None, uuid="pp", nome="", custom=0, verify=1, sim=95.0):
+    ap.acessos.append({"Time": (quando or datetime.now(A.FUSO)).strftime("%Y-%m-%dT%H:%M:%S"),
+                       "PersonUUID": uuid, "Name": nome, "CustomizeID": custom,
+                       "VerifyStatus": verify, "Similarity": sim})
+
+
+def _limpar_rede():
+    with A.conectar() as con:
+        con.execute("DELETE FROM entradas_rede")
+        con.execute("DELETE FROM meta WHERE k LIKE 'entradas_rede_ok:%'")
+        con.commit()
+
+
+def _coletar():
+    recebidos = []
+    A.rede.coletar_entradas(lambda leitor, quando, nome, lib, sim: recebidos.append((leitor.id, nome, lib)))
+    return recebidos
+
+
+def test_primeira_coleta_so_grava_nao_avisa(portas):
+    _limpar_rede()
+    _acesso(portas["f"], nome="Maria")
+    assert _coletar() == []  # na primeira vez não manda o histórico antigo
+    with A.conectar() as con:
+        n = con.execute("SELECT COUNT(*) FROM entradas_rede WHERE leitor='f'").fetchone()[0]
+    assert n == 1
+
+
+def test_coleta_avisa_so_as_novas_e_nao_duplica(portas):
+    _limpar_rede()
+    _acesso(portas["f"], uuid="a", nome="Maria", quando=datetime.now(A.FUSO) - timedelta(minutes=2))
+    _coletar()  # primeira: silenciosa
+    _acesso(portas["f"], uuid="b", nome="Joana")  # chega uma nova
+    assert _coletar() == [("f", "Joana", 1)]
+    assert _coletar() == []  # não repete a mesma entrada
+    with A.conectar() as con:
+        n = con.execute("SELECT COUNT(*) FROM entradas_rede WHERE leitor='f'").fetchone()[0]
+    assert n == 2
+
+
+def test_coleta_usa_o_nome_do_nosso_cadastro(portas):
+    _limpar_rede()
+    r = novo("F", "1")  # cria um cadastro nosso da Sala VIP
+    _coletar()  # primeira: silenciosa
+    _acesso(portas["f"], uuid="c", nome="NOME NO APARELHO", custom=A.facial_id(r["id"]))
+    assert _coletar() == [("f", "Fulano", 1)]  # usa o nome do nosso cadastro, não o do aparelho
+
+
+def test_acesso_negado_fica_no_historico_mas_nao_vai_ao_telegram(portas, monkeypatch):
+    _limpar_rede()
+    _coletar()
+    _acesso(portas["f"], uuid="d", nome="Estranho", verify=0)
+    # o coletor registra a entrada (liberado=0) e repassa ao app...
+    assert _coletar() == [("f", "Estranho", 0)]
+    with A.conectar() as con:
+        lib = con.execute("SELECT liberado FROM entradas_rede WHERE pessoa='d'").fetchone()[0]
+    assert lib == 0
+    # ...mas o app só manda ao Telegram quando é entrada liberada (ou TELEGRAM_NEGADOS)
+    enviados = []
+    monkeypatch.setattr(A, "telegram", lambda *a, **k: enviados.append((a, k)) or True)
+    monkeypatch.setattr(A, "TELEGRAM_NEGADOS", False)
+    A.aviso_rede(A.rede.leitor("f"), datetime.now(A.FUSO), "Estranho", 0, None)
+    A.aviso_rede(A.rede.leitor("f"), datetime.now(A.FUSO), "Maria", 1, 95.0)
+    assert len(enviados) == 1 and "Entrou" in enviados[0][0][0]

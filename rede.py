@@ -9,7 +9,7 @@ import json
 import os
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from haiqing import HaiqingError, HaiqingFacial
 
@@ -27,6 +27,19 @@ CREATE TABLE IF NOT EXISTS envios (      -- quem está em cada facial extra
   atualizado_em TEXT NOT NULL,
   PRIMARY KEY (leitor, cad_id)
 );
+CREATE TABLE IF NOT EXISTS entradas_rede (  -- quem passou em cada facial extra (histórico da Unidade 1)
+  leitor TEXT NOT NULL,
+  epoch INTEGER NOT NULL,
+  quando TEXT NOT NULL,                      -- data/hora local, como o aparelho mostra
+  pessoa TEXT NOT NULL,                      -- PersonUUID do aparelho (ou CustomizeID)
+  nome TEXT,
+  cad_id INTEGER,                            -- cadastro da Sala VIP, se for um dos nossos
+  liberado INTEGER NOT NULL,                 -- 1 = reconhecido/entrou
+  similaridade REAL,
+  bruto TEXT,
+  PRIMARY KEY (leitor, epoch, pessoa)
+);
+CREATE INDEX IF NOT EXISTS entradas_rede_epoch ON entradas_rede(epoch);
 """
 
 
@@ -52,9 +65,10 @@ def carregar(caminho):
 
 
 class Rede:
-    def __init__(self, leitores, conectar, foto_path, id_base, log):
+    def __init__(self, leitores, conectar, foto_path, id_base, log, fuso=None):
         self.leitores = leitores
         self.conectar, self.foto_path, self.id_base, self.log = conectar, foto_path, id_base, log
+        self.fuso = fuso
         self._acordar = threading.Event()
         self._trava = threading.Lock()
 
@@ -136,6 +150,72 @@ class Rede:
                 self._gravar(con, x, cad_id, 1, str(erro), tentativas)
                 continue
             self._gravar(con, x, cad_id, 1)
+
+    # ---------- histórico de quem passou (entradas da Unidade 1) ----------
+    def coletar_entradas(self, enviar):
+        """Lê os acessos novos de cada facial extra, grava no banco e chama enviar(leitor, quando, nome, liberado,
+        similaridade) para cada novo. Na 1ª vez de cada facial só grava (não manda o histórico antigo)."""
+        with self._trava:
+            con = self.conectar()
+            try:
+                for x in self.leitores:
+                    try:
+                        self._coletar_leitor(con, x, enviar)
+                    except Exception as e:  # um facial com problema não para os outros
+                        self.log.warning("entradas rede %s: %s", x.id, e)
+            finally:
+                con.close()
+
+    def _coletar_leitor(self, con, x, enviar):
+        chave = "entradas_rede_ok:" + x.id
+        primeira = con.execute("SELECT 1 FROM meta WHERE k=?", (chave,)).fetchone() is None
+        ultimo = con.execute("SELECT MAX(epoch) FROM entradas_rede WHERE leitor=?", (x.id,)).fetchone()[0]
+        agora = datetime.now(self.fuso)
+        inicio = datetime.fromtimestamp(ultimo, self.fuso) - timedelta(minutes=5) if ultimo else agora - timedelta(days=1)
+        begin = inicio.strftime("%Y-%m-%dT%H:%M:%S")
+        fim = (agora + timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%S")
+        base = self.id_base if x.id_base is None else int(x.id_base)
+        novos = []
+        for r in x.facial.access_records(begin, fim):
+            txt = str(r.get("Time") or "")[:19]
+            try:
+                quando_dt = datetime.strptime(txt, "%Y-%m-%dT%H:%M:%S")
+            except ValueError:
+                continue
+            epoch = int(quando_dt.replace(tzinfo=self.fuso).timestamp())
+            pessoa = str(r.get("PersonUUID") or r.get("CustomizeID") or "")
+            if con.execute("SELECT 1 FROM entradas_rede WHERE leitor=? AND epoch=? AND pessoa=?",
+                           (x.id, epoch, pessoa)).fetchone():
+                continue
+            cust = r.get("CustomizeID")
+            cad_id = int(cust) - base if isinstance(cust, int) and cust > base else None
+            nome = (r.get("Name") or "").strip()
+            if cad_id:
+                c = con.execute("SELECT nome FROM cadastros WHERE id=?", (cad_id,)).fetchone()
+                if c:
+                    nome = c["nome"]
+            liberado = 0 if str(r.get("VerifyStatus", "1")) == "0" else 1
+            sim = r.get("Similarity")
+            sim = float(sim) if isinstance(sim, (int, float)) else None
+            con.execute(
+                "INSERT OR IGNORE INTO entradas_rede (leitor, epoch, quando, pessoa, nome, cad_id, liberado, similaridade, bruto)"
+                " VALUES (?,?,?,?,?,?,?,?,?)",
+                (x.id, epoch, quando_dt.strftime("%Y-%m-%d %H:%M:%S"), pessoa, nome, cad_id, liberado, sim, repr(r)[:1000]))
+            novos.append((quando_dt, nome, liberado, sim))
+        con.execute("INSERT OR IGNORE INTO meta (k, v) VALUES (?, ?)", (chave, datetime.now().replace(microsecond=0).isoformat()))
+        con.commit()
+        if primeira:
+            return
+        for quando_dt, nome, liberado, sim in sorted(novos):
+            enviar(x, quando_dt, nome, liberado, sim)
+
+    def coletar_rodar(self, enviar):
+        while True:
+            try:
+                self.coletar_entradas(enviar)
+            except Exception as e:  # nunca derrubar a thread
+                self.log.warning("entradas rede: %s", e)
+            time.sleep(20)
 
     def rodar(self):
         while True:

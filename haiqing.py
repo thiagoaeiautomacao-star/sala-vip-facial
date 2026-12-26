@@ -85,6 +85,29 @@ class HaiqingFacial:
         if not ok and self.existe(user_id):
             raise HaiqingError(f"Facial não removeu: {self._motivo(resp)}")
 
+    def access_records(self, begin, end, person_type=0, pagina=50):
+        """Lista os acessos (SearchControl) entre begin e end (texto 'AAAA-MM-DDTHH:MM:SS'),
+        paginando até acabar. Devolve cada registro (um dict do SearchInfo)."""
+        pos, lidos, total = 0, 0, None
+        for _ in range(2000):  # trava de segurança contra laço infinito
+            ok, resp = self._pedir("SearchControl", self._com_id(
+                BeginTime=begin, EndTime=end, BeginNO=pos, RequestCount=pagina, PersonType=person_type))
+            if not ok:
+                raise HaiqingError(f"Consulta de acessos recusada: {self._motivo(resp)}")
+            info = resp.get("info") if isinstance(resp.get("info"), dict) else {}
+            lista = info.get("SearchInfo") or []
+            if total is None:
+                try:
+                    total = int(info.get("ControlNum"))
+                except (TypeError, ValueError):
+                    total = None
+            for r in lista:
+                yield r
+            lidos += len(lista)
+            pos += len(lista) or pagina
+            if not lista or len(lista) < pagina or (total is not None and lidos >= total):
+                break
+
     def open_door(self):
         ok, resp = self._pedir("OpenDoor", self._com_id(Chn=0))
         if not ok:

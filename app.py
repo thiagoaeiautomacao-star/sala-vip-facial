@@ -62,6 +62,7 @@ DB_PATH = env("DB_PATH", os.path.join(os.path.dirname(os.path.abspath(__file__))
 FOTOS_DIR = env("FOTOS_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "fotos"))
 TELEGRAM_TOKEN = env("TELEGRAM_TOKEN", "")
 TELEGRAM_CHAT_ID = env("TELEGRAM_CHAT_ID", "")
+TELEGRAM_CHAT_U1 = env("TELEGRAM_CHAT_U1", "")  # grupo separado para os avisos dos faciais da Unidade 1
 TELEGRAM_CADASTROS = env("TELEGRAM_CADASTROS", "1") == "1"  # avisa cada cadastro novo (com a selfie)
 TELEGRAM_NEGADOS = env("TELEGRAM_NEGADOS", "0") == "1"  # avisa também tentativas negadas
 TELEGRAM_BOTOES = env("TELEGRAM_BOTOES", "1") == "1"  # botões Aprovar/Recusar na mensagem de cadastro pendente
@@ -167,7 +168,7 @@ def foto_path(cad_id):
     return os.path.join(FOTOS_DIR, f"{cad_id}.jpg")
 
 
-rede = rede_mod.Rede(rede_mod.carregar(LEITORES_ARQUIVO), conectar, foto_path, ID_BASE, app.logger)
+rede = rede_mod.Rede(rede_mod.carregar(LEITORES_ARQUIVO), conectar, foto_path, ID_BASE, app.logger, FUSO)
 
 
 # ---------------- foto ----------------
@@ -304,10 +305,11 @@ def manutencao():
 
 
 # ---------------- Telegram ----------------
-def telegram(texto, foto=None, botoes=None):
+def telegram(texto, foto=None, botoes=None, chat=None):
     """Manda mensagem (e foto opcional) para o grupo/conversa do Telegram. Nunca levanta erro.
     botoes: lista de (texto, dado) que viram botões embaixo da mensagem."""
-    if not (TELEGRAM_TOKEN and TELEGRAM_CHAT_ID):
+    chat = chat or TELEGRAM_CHAT_ID
+    if not (TELEGRAM_TOKEN and chat):
         return False
     base = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}"
     extra = {}
@@ -315,10 +317,10 @@ def telegram(texto, foto=None, botoes=None):
         extra["reply_markup"] = json.dumps({"inline_keyboard": [[{"text": t, "callback_data": d} for t, d in botoes]]})
     try:
         if foto:
-            r = requests.post(f"{base}/sendPhoto", data={"chat_id": TELEGRAM_CHAT_ID, "caption": texto, **extra},
+            r = requests.post(f"{base}/sendPhoto", data={"chat_id": chat, "caption": texto, **extra},
                               files={"photo": ("foto.jpg", foto, "image/jpeg")}, timeout=20)
         else:
-            r = requests.post(f"{base}/sendMessage", data={"chat_id": TELEGRAM_CHAT_ID, "text": texto, **extra},
+            r = requests.post(f"{base}/sendMessage", data={"chat_id": chat, "text": texto, **extra},
                               timeout=20)
         if not r.ok:
             app.logger.warning("telegram: %s %s", r.status_code, r.text[:200])
@@ -490,6 +492,20 @@ def coletor():
         except Exception as e:  # facial fora do ar etc.: tenta de novo depois
             app.logger.warning("coletor de entradas: %s", e)
         time.sleep(20)
+
+
+def aviso_rede(leitor, quando_dt, nome, liberado, similaridade):
+    """Avisa, no grupo da Unidade 1, quem passou num facial de lá (Sala VIP ou banheiro)."""
+    hora = quando_dt.strftime("%d/%m %H:%M")
+    quem = nome or ("rosto reconhecido" if liberado else "rosto não reconhecido")
+    if liberado:
+        telegram(f"✅ Entrou na Unidade 1 · {leitor.nome}\n👤 {quem}\n🕒 {hora}", chat=TELEGRAM_CHAT_U1)
+    elif TELEGRAM_NEGADOS:
+        telegram(f"⛔ Acesso negado na Unidade 1 · {leitor.nome}\n👤 {quem}\n🕒 {hora}", chat=TELEGRAM_CHAT_U1)
+
+
+def coletor_rede():
+    rede.coletar_rodar(aviso_rede)
 
 
 def anteriores(cad_id, telefone, documento):
@@ -913,8 +929,18 @@ def admin_qrcode():
 @app.get("/admin/entradas")
 @admin_required
 def admin_entradas():
-    rows = db().execute("SELECT * FROM entradas ORDER BY epoch DESC, rec_no DESC LIMIT 500").fetchall()
-    return render_template("entradas.html", rows=rows, local=NOME_LOCAL, tem_logo=bool(logo_arquivo()),
+    con = db()
+    rows = []
+    for r in con.execute("SELECT * FROM entradas ORDER BY epoch DESC, rec_no DESC LIMIT 500"):
+        rows.append({"epoch": r["epoch"], "quando": r["quando"], "nome": r["nome"], "user_id": r["user_id"],
+                     "cad_id": r["cad_id"], "metodo": r["metodo"], "liberado": r["liberado"], "porta": NOME_LOCAL})
+    nomes = {x.id: x.nome for x in rede.leitores}
+    for r in con.execute("SELECT * FROM entradas_rede ORDER BY epoch DESC LIMIT 500"):
+        rows.append({"epoch": r["epoch"], "quando": r["quando"], "nome": r["nome"], "user_id": None,
+                     "cad_id": r["cad_id"], "metodo": "rosto", "liberado": r["liberado"],
+                     "porta": "Unidade 1 · " + nomes.get(r["leitor"], r["leitor"])})
+    rows.sort(key=lambda r: r["epoch"], reverse=True)
+    return render_template("entradas.html", rows=rows[:500], local=NOME_LOCAL, tem_logo=bool(logo_arquivo()),
                            telegram_ok=bool(TELEGRAM_TOKEN and TELEGRAM_CHAT_ID))
 
 
@@ -987,6 +1013,7 @@ if env("SALAVIP_SEM_THREADS", "0") != "1":  # nos testes automáticos não sobe 
     threading.Thread(target=coletor, daemon=True).start()
     if rede.leitores:
         threading.Thread(target=rede.rodar, daemon=True).start()
+        threading.Thread(target=coletor_rede, daemon=True).start()
     threading.Thread(target=agendador_backup, daemon=True).start()
     if TELEGRAM_BOTOES and TELEGRAM_TOKEN and TELEGRAM_CHAT_ID:
         threading.Thread(target=ouvir_botoes, daemon=True).start()
